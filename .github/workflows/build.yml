@@ -1,5 +1,9 @@
 name: Build APK
 
+# softprops/action-gh-release 需要 contents: write 才能写 Release
+permissions:
+  contents: write
+
 on:
   push:
     branches: [ main, master ]
@@ -70,4 +74,4 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: build/app/outputs/flutter-apk/*.apk
-          generate_release_notes: true
+          fail_on_unmatched_files: true
