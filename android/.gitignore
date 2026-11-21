@@ -9,6 +9,13 @@ GeneratedPluginRegistrant.java
 
 # Remember to never publicly share your keystore.
 # See https://flutter.dev/to/reference-keystore
-key.properties
+# key.properties 故意入库（CI 需要统一签名）
+# key.properties
 **/*.keystore
-**/*.jks
+# **/*.jks 例外见下
+!keystore/cfst.jks
+
+# 签名文件故意入库，保证每次构建签名一致
+!keystore/
+!keystore/cfst.jks
+!key.properties

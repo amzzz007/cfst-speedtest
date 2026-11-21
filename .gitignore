@@ -51,5 +51,11 @@ app.*.map.json
 /out/
 /android/.gradle/
 /android/local.properties
-*.jks
-*.keystore
+
+# 注意：android/keystore/cfst.jks 与 android/key.properties 故意入库，
+# 让 GitHub Actions 每次用同一份正式签名构建（避免回退 debug 签名）。
+
+# 覆盖 android/.gitignore 中的签名相关忽略规则（同一份签名贯穿所有构建）
+!android/keystore/
+!android/keystore/cfst.jks
+!android/key.properties

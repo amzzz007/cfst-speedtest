@@ -1,4 +1,4 @@
-package com.dsh.cfst;
+package com.dsh.cfstflutter;
 
 import io.flutter.embedding.android.FlutterActivity;
 
