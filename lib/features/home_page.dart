@@ -337,7 +337,17 @@ class _SpeedCard extends StatelessWidget {
                 child: CfstButton(
                   label: running ? '测速中…' : '开始测速',
                   icon: running ? null : Icons.play_arrow_rounded,
-                  onPressed: running ? null : () => s.startTest(),
+                  onPressed: running
+                      ? null
+                      : () async {
+                          await s.startTest();
+                          if (!context.mounted) return;
+                          final err = s.lastError;
+                          if (err != null) {
+                            showCfstSnack(context, '引擎启动失败：$err', error: true);
+                            s.lastError = null;
+                          }
+                        },
                 ),
               ),
               const SizedBox(width: 10),

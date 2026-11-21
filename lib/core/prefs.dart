@@ -93,12 +93,32 @@ Future<Directory> resolveDataDir() async {
 String? _pkgCache;
 String? _currentPackage() {
   if (_pkgCache != null) return _pkgCache;
+
+  // 方式 1：/proc/self/cmdline（最可靠，内容是进程名，通常等于包名）
   try {
     final cmdline = File('/proc/self/cmdline').readAsStringSync();
-    final pkg = cmdline.split('\u0000').first.trim();
-    if (pkg.contains('.')) _pkgCache = pkg;
+    final name = cmdline.split('\u0000').first.trim();
+    // 共享进程会带 :xxx 后缀，截掉
+    final pkg = name.split(':').first;
+    if (pkg.contains('.') && !pkg.startsWith('/')) {
+      _pkgCache = pkg;
+      return _pkgCache;
+    }
   } catch (_) {}
-  return _pkgCache;
+
+  // 方式 2：从 /proc/self/maps 里 apk 路径反推（/data/app/~~x==/pkg-y==/base.apk）
+  try {
+    final maps = File('/proc/self/maps').readAsLinesSync();
+    for (final l in maps) {
+      final m = RegExp(r'/data/app/[^/]*/([A-Za-z0-9_.]+)-[^/]*/base\.apk').firstMatch(l);
+      if (m != null) {
+        _pkgCache = m.group(1);
+        return _pkgCache;
+      }
+    }
+  } catch (_) {}
+
+  return null;
 }
 
 int? _uidCache;

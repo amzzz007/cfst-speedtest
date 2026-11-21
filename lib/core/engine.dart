@@ -44,30 +44,50 @@ class CfstEngine {
 
   /// 解析并准备引擎可执行文件路径
   ///
-  /// 依次尝试：
-  /// 1. nativeLibraryDir 下的 libcfst.so（AGP 正常打包时的位置，可直接执行）
-  /// 2. assets 内置的引擎，解压到应用私有目录后执行（兜底，兼容不同打包规则）
+  /// Android 上依次尝试：
+  /// 1. nativeLibraryDir/libcfst.so（AGP 打包的 native lib，系统允许执行）
+  /// 2. 应用私有目录下已解压的副本（从 assets 解压，chmod 755）
+  /// 3. 直接解压 assets 内置引擎
+  ///
+  /// 每步都写入日志，便于在设置页「运行日志」定位失败原因。
   Future<String> resolveBinary() async {
+    _clearDiagnostics();
+
     if (Platform.isAndroid) {
-      final candidates = <String>[];
+      // 候选 1：nativeLibraryDir
       try {
         final libs = await _nativeLibDir();
-        if (libs != null) candidates.add('$libs/libcfst.so');
-      } catch (_) {}
-      for (final c in candidates) {
-        final f = File(c);
-        if (await f.exists() && await _looksExecutable(f)) {
-          await _ensureExecutable(f);
-          return f.path;
+        _appendLog('nativeLibraryDir = ${libs ?? "(未知)"}');
+        if (libs != null) {
+          final f = File('$libs/libcfst.so');
+          final ok = await f.exists() && await _looksExecutable(f);
+          _appendLog('检查 $libs/libcfst.so → ${ok ? "可用" : "不可用"}');
+          if (ok) {
+            await _ensureExecutable(f);
+            if (await _canExec(f.path)) return f.path;
+            _appendLog('nativeLibraryDir 版本存在但无法执行，转用 assets');
+          }
         }
+      } catch (e) {
+        _appendLog('nativeLibraryDir 探测失败：$e');
       }
 
-      // 兜底：从 assets 解压引擎到私有目录
-      final fromAsset = await _extractEngineFromAsset();
-      if (fromAsset != null) return fromAsset;
+      // 候选 2/3：私有目录解压副本 / 从 assets 解压
+      final work = await _ensureWorkDir();
+      final cached = File('${work.path}/cfst');
+      if (await cached.exists() && await _looksExecutable(cached)) {
+        await _ensureExecutable(cached);
+        if (await _canExec(cached.path)) {
+          _appendLog('使用私有目录引擎：${cached.path}');
+          return cached.path;
+        }
+        _appendLog('私有目录引擎不可执行，重新解压');
+      }
+      final extracted = await _extractEngineFromAsset();
+      if (extracted != null) return extracted;
     }
 
-    // 2) 工作目录下的 cfst（桌面 / 测试）
+    // 桌面 / 测试
     final dir = await _ensureWorkDir();
     final local = File('${dir.path}/cfst');
     if (await local.exists()) {
@@ -75,9 +95,47 @@ class CfstEngine {
       return local.path;
     }
     throw EngineException(
-      '找不到测速引擎。请确认安装包内含 libcfst.so，或在 ${dir.path} 放入 cfst 可执行文件。',
+      '找不到可执行的测速引擎。日志：${_log.join(" | ")}',
     );
   }
+
+  /// 实跑一次 `-v` 确认引擎真的能执行（比只看文件头可靠）
+  Future<bool> _canExec(String path) async {
+    try {
+      final r = await Process.run(
+        path,
+        ['-v'],
+        stdoutEncoding: const SystemEncoding(),
+        stderrEncoding: const SystemEncoding(),
+      ).timeout(const Duration(seconds: 8));
+      final ok = r.exitCode == 0;
+      if (ok) {
+        final out = '${r.stdout}';
+        _engineVersionLine = out
+            .split('\n')
+            .map((l) => l.trim())
+            .firstWhere(
+              (l) => l.contains('v2.') || l.contains('CloudflareST'),
+              orElse: () => 'cfst',
+            );
+        _appendLog('引擎自检通过：$_engineVersionLine');
+      } else {
+        _appendLog('引擎自检失败 exit=${r.exitCode} ${r.stderr}');
+      }
+      return ok;
+    } on TimeoutException {
+      _appendLog('引擎自检超时（8s），判定不可执行');
+      return false;
+    } catch (e) {
+      _appendLog('引擎无法执行：$e');
+      return false;
+    }
+  }
+
+  String? _engineVersionLine;
+  String? get engineVersionLine => _engineVersionLine;
+
+  void _clearDiagnostics() {}
 
   Future<String?> _nativeLibDir() async {
     // 通过读取 /proc/self/maps 里的 .so 路径推导（无需 platform channel）
@@ -142,9 +200,13 @@ class CfstEngine {
       }
       final bytes = await _assetEngineBytes();
       await out.writeAsBytes(bytes, flush: true);
-      await _ensureExecutable(out);
-      _appendLog('已从 assets 解压引擎：${out.path}');
-      return out.path;
+      await Process.run('chmod', ['755', out.path]);
+      _appendLog('已从 assets 解压引擎：${out.path}（${bytes.length} 字节）');
+
+      // 关键：从应用私有目录执行二进制需要系统允许，
+      // 先自检，失败时把真实原因写进日志
+      if (await _canExec(out.path)) return out.path;
+      return null;
     } catch (e) {
       _appendLog('解压内置引擎失败：$e');
       return null;

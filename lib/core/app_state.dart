@@ -59,19 +59,35 @@ class AppState extends ChangeNotifier {
     builtinIpv4 = await _loadAsset('assets/data/ip.txt');
     builtinIpv6 = await _loadAsset('assets/data/ipv6.txt');
 
-    // 检查引擎
+    notifyListeners();
+
+    // 引擎自检与 IP 探测都放后台，不阻塞首屏
+    unawaited(_checkEngine());
+    unawaited(refreshIp());
+  }
+
+  bool _engineChecked = false;
+
+  /// 后台检查引擎是否可执行（不阻塞启动）
+  Future<void> _checkEngine() async {
+    if (_engineChecked) return;
+    _engineChecked = true;
     try {
       final bin = await engine.resolveBinary();
       engineReady = true;
-      engineVersion = 'cfst';
-      _addLog('引擎：$bin');
+      engineVersion = engine.engineVersionLine ?? 'cfst';
+      _addLog('引擎就绪：$bin');
     } catch (e) {
       engineReady = false;
       _addLog('引擎不可用：$e');
     }
     notifyListeners();
+  }
 
-    unawaited(refreshIp());
+  /// 手动重试引擎检查（设置页可调用）
+  Future<void> retryEngine() async {
+    _engineChecked = false;
+    await _checkEngine();
   }
 
   Future<String> _loadAsset(String p) async {
@@ -190,6 +206,7 @@ class AppState extends ChangeNotifier {
     } catch (e) {
       progress = RunProgress(phase: RunPhase.error, message: '$e');
       _addLog('启动失败：$e');
+      lastError = '$e';
       notifyListeners();
     }
   }
@@ -205,6 +222,8 @@ class AppState extends ChangeNotifier {
   }
 
   String? lastCopied;
+  /// 最近一次错误（供界面提示）
+  String? lastError;
 
   String buildCopyText({int limit = 0}) {
     final list = limit > 0 ? results.take(limit) : results;

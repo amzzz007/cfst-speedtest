@@ -50,6 +50,16 @@ android {
         }
     }
 
+    // Go 引擎是普通可执行文件，放在 assets 里保持原样传给运行时；
+    // jniLibs 里的副本会被 AGP strip，导致 Go 二进制损坏无法执行，
+    // 因此这里关掉对 .so 的 strip，并禁止压缩 assets 里的引擎。
+    packaging {
+        jniLibs {
+            keepDebugSymbols += "**/libcfst.so"
+            useLegacyPackaging = true
+        }
+    }
+
     buildTypes {
         release {
             signingConfig = if (keystorePropertiesFile.exists()) {
