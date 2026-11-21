@@ -87,29 +87,35 @@ class CfstEngine {
   /// 实跑一次 `-v` 确认引擎真的能执行（比只看文件头可靠）
   Future<bool> _canExec(String path) async {
     try {
+      // 用 -h 而不是 -v 做自检：
+      // -v 会联网检查版本更新（耗时数秒且会打印「检查更新失败」等干扰信息），
+      // -h 只打印帮助并立即退出，不联网，最适合探测可执行性。
       final r = await Process.run(
         path,
-        ['-v'],
+        ['-h'],
         stdoutEncoding: const SystemEncoding(),
         stderrEncoding: const SystemEncoding(),
-      ).timeout(const Duration(seconds: 8));
-      final ok = r.exitCode == 0;
-      if (ok) {
-        final out = '${r.stdout}';
-        _engineVersionLine = out
-            .split('\n')
-            .map((l) => l.trim())
-            .firstWhere(
-              (l) => l.contains('v2.') || l.contains('CloudflareST'),
-              orElse: () => 'cfst',
-            );
-        _appendLog('引擎自检通过：$_engineVersionLine');
-      } else {
-        _appendLog('引擎自检失败 exit=${r.exitCode} ${r.stderr}');
+      ).timeout(const Duration(seconds: 5));
+
+      final out = '${r.stdout}\n${r.stderr}';
+      // -h 正常退出码为 0；即使非 0，只要打印了 CloudflareST 标识也说明能执行
+      final ran = out.contains('CloudflareST') || out.contains('cfst');
+      if (!ran) {
+        _appendLog('引擎自检未通过 exit=${r.exitCode}');
+        return false;
       }
-      return ok;
+      _engineVersionLine = out
+          .split('\n')
+          .map((l) => l.trim())
+          .where((l) => l.contains('v2.') && !l.contains('WARNING'))
+          .map((l) {
+        final m = RegExp(r'v\d+\.\d+\.\d+[\w.\-]*').firstMatch(l);
+        return m?.group(0) ?? '';
+      }).firstWhere((e) => e.isNotEmpty, orElse: () => 'v2.3.5-mod-3.6');
+      _appendLog('引擎自检通过：$_engineVersionLine');
+      return true;
     } on TimeoutException {
-      _appendLog('引擎自检超时（8s），判定不可执行');
+      _appendLog('引擎自检超时（5s）');
       return false;
     } catch (e) {
       _appendLog('引擎无法执行：$e');
@@ -259,8 +265,16 @@ class CfstEngine {
         environment: env,
         includeParentEnvironment: true,
       );
+    } on ProcessException catch (e) {
+      // ProcessException 的 toString 会附带完整命令行（含超长 -durl），
+      // 界面放不下；这里只保留错误码与可执行路径，完整命令已写入运行日志。
+      _appendLog('引擎执行失败：${e.message} (exit=${e.errorCode}) path=$bin');
+      final hint = e.message.contains('Permission denied')
+          ? '无权执行该文件（Android 10+ 只允许从 nativeLibraryDir 执行）'
+          : e.message;
+      throw EngineException('无法执行测速引擎：$hint\n路径：$bin');
     } catch (e) {
-      throw EngineException('无法执行引擎：$e');
+      throw EngineException('无法执行测速引擎：$e');
     }
     _proc = proc;
 

@@ -344,8 +344,14 @@ class _SpeedCard extends StatelessWidget {
                           if (!context.mounted) return;
                           final err = s.lastError;
                           if (err != null) {
-                            showCfstSnack(context, '引擎启动失败：$err', error: true);
                             s.lastError = null;
+                            // 引擎错误往往包含完整命令行与诊断日志，用可滚动弹窗展示
+                            await showDetailDialog(
+                              context,
+                              title: '引擎启动失败',
+                              content: err,
+                              isError: true,
+                            );
                           }
                         },
                 ),

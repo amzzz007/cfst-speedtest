@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../core/theme.dart';
 
@@ -316,11 +317,77 @@ void showCfstSnack(BuildContext context, String msg, {bool error = false}) {
   messenger.clearSnackBars();
   messenger.showSnackBar(
     SnackBar(
-      content: Text(msg),
-      duration: const Duration(seconds: 2),
+      content: Text(
+        msg,
+        maxLines: error ? 8 : 4,
+        overflow: TextOverflow.ellipsis,
+        style: const TextStyle(fontSize: 12.5, height: 1.45),
+      ),
+      duration: Duration(seconds: error ? 6 : 2),
       backgroundColor: error ? const Color(0xFF3A2126) : CfstColors.surfaceAlt,
       margin: const EdgeInsets.all(16),
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+    ),
+  );
+}
+
+/// 显示一个可滚动、可复制的详情弹窗（用于长错误信息，如引擎诊断日志）
+Future<void> showDetailDialog(
+  BuildContext context, {
+  required String title,
+  required String content,
+  bool isError = false,
+}) {
+  return showDialog<void>(
+    context: context,
+    builder: (ctx) => AlertDialog(
+      backgroundColor: CfstColors.card,
+      title: Row(
+        children: [
+          Icon(
+            isError ? Icons.error_outline_rounded : Icons.info_outline_rounded,
+            size: 20,
+            color: isError ? CfstColors.danger : CfstColors.primarySoft,
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              title,
+              style: const TextStyle(fontSize: 16, color: CfstColors.textPrimary),
+            ),
+          ),
+        ],
+      ),
+      content: ConstrainedBox(
+        constraints: BoxConstraints(
+          maxHeight: MediaQuery.of(ctx).size.height * 0.55,
+        ),
+        child: SingleChildScrollView(
+          child: SelectableText(
+            content,
+            style: const TextStyle(
+              fontSize: 12,
+              height: 1.55,
+              color: CfstColors.textSecondary,
+              fontFamily: 'monospace',
+            ),
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () {
+            Clipboard.setData(ClipboardData(text: content));
+            Navigator.pop(ctx);
+            showCfstSnack(context, '已复制到剪贴板');
+          },
+          child: const Text('复制', style: TextStyle(color: CfstColors.primarySoft)),
+        ),
+        TextButton(
+          onPressed: () => Navigator.pop(ctx),
+          child: const Text('关闭', style: TextStyle(color: CfstColors.textTertiary)),
+        ),
+      ],
     ),
   );
 }

@@ -121,18 +121,43 @@ class SettingsPage extends StatelessWidget {
               child: Column(
                 children: [
                   _row('状态', state.engineReady ? '已就绪' : '未就绪'),
+                  const SizedBox(height: 6),
+                  if (!state.engineReady)
+                    SizedBox(
+                      width: double.infinity,
+                      child: CfstGhostButton(
+                        label: '重新检测引擎',
+                        icon: Icons.refresh_rounded,
+                        onPressed: () => state.retryEngine(),
+                      ),
+                    ),
                   _divider(),
                   _row('版本', 'v2.3.5-mod-3.6 (Go)'),
                   _divider(),
                   _row('参数项', '${25} 项全支持'),
                   const SizedBox(height: 10),
-                  SizedBox(
-                    width: double.infinity,
-                    child: CfstGhostButton(
-                      label: '查看运行日志',
-                      icon: Icons.terminal_rounded,
-                      onPressed: () => _openLogs(context),
-                    ),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: CfstGhostButton(
+                          label: '运行日志',
+                          icon: Icons.terminal_rounded,
+                          onPressed: () => _openLogs(context),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: CfstGhostButton(
+                          label: '诊断详情',
+                          icon: Icons.bug_report_outlined,
+                          onPressed: () => showDetailDialog(
+                            context,
+                            title: '诊断信息',
+                            content: _diagnostics(),
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
                 ],
               ),
@@ -363,6 +388,25 @@ class SettingsPage extends StatelessWidget {
         ),
       ),
     );
+  }
+
+  /// 汇总关键诊断信息，方便一键复制反馈
+  String _diagnostics() {
+    final b = StringBuffer()
+      ..writeln('== CFST 诊断 ==')
+      ..writeln('引擎状态: ${state.engineReady ? "就绪" : "未就绪"}')
+      ..writeln('引擎版本: ${state.engineVersion}')
+      ..writeln('公网 IP: ${state.location.displayIp}')
+      ..writeln('归属地: ${state.location.shortCountry}')
+      ..writeln('网络类型: ${state.netType?.label ?? "未知"}')
+      ..writeln('内网 IP: ${state.localIpAddress ?? "-"}')
+      ..writeln('参数: ${state.paramsSummary}')
+      ..writeln()
+      ..writeln('== 最近日志（${state.logs.length} 条）==');
+    for (final l in state.logs.reversed.take(60)) {
+      b.writeln(l);
+    }
+    return b.toString();
   }
 
   void _openLogs(BuildContext context) {
