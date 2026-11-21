@@ -1,0 +1,250 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show rootBundle;
+import 'prefs.dart';
+
+import 'engine.dart';
+import 'ip_probe.dart';
+import 'models.dart';
+import 'params.dart';
+
+/// 全局应用状态（单例 + ChangeNotifier）
+class AppState extends ChangeNotifier {
+  static final AppState instance = AppState._();
+  AppState._();
+
+  // ===== 位置 / 网络 =====
+  IpLocation location = IpLocation.empty();
+  NetType? netType;
+  bool isVpn = false;
+  String? localIpAddress;
+  bool ipLoading = false;
+  String? ipError;
+
+  // ===== 参数 =====
+  CfstParams params = CfstParams();
+
+  // ===== IP 输入 =====
+  String customIpText = '';
+  bool useCustomIp = false;
+  String builtinIpv4 = '';
+  String builtinIpv6 = '';
+
+  // ===== 测速引擎 =====
+  final CfstEngine engine = CfstEngine();
+  bool engineReady = false;
+  String engineVersion = 'cfst';
+  RunProgress progress = const RunProgress();
+  final List<SpeedResult> results = [];
+  final List<String> logs = [];
+
+  int downloadTotal = 10;
+
+  // ===== 导航 =====
+  int tabIndex = 0;
+
+  late Prefs _prefs;
+
+  Future<void> init() async {
+    _prefs = await Prefs.open();
+    params = CfstParams.decode(_prefs.getString('cfst_params'));
+    customIpText = _prefs.getString('cfst_ip_text') ?? '';
+    useCustomIp = customIpText.trim().isNotEmpty;
+    downloadTotal = (params['dn'] as int?) ?? 10;
+
+    _bindEngine();
+
+    // 加载内置 IP 段
+    builtinIpv4 = await _loadAsset('assets/data/ip.txt');
+    builtinIpv6 = await _loadAsset('assets/data/ipv6.txt');
+
+    // 检查引擎
+    try {
+      final bin = await engine.resolveBinary();
+      engineReady = true;
+      engineVersion = 'cfst';
+      _addLog('引擎：$bin');
+    } catch (e) {
+      engineReady = false;
+      _addLog('引擎不可用：$e');
+    }
+    notifyListeners();
+
+    unawaited(refreshIp());
+  }
+
+  Future<String> _loadAsset(String p) async {
+    try {
+      return await rootBundle.loadString(p);
+    } catch (_) {
+      return '';
+    }
+  }
+
+  void _bindEngine() {
+    engine.onProgress = (p) {
+      progress = p;
+      if (p.phase == RunPhase.download && p.total > 0) downloadTotal = p.total;
+      notifyListeners();
+    };
+    engine.onLog = (line) {
+      _addLog(line);
+      notifyListeners();
+    };
+    engine.onResults = (r) {
+      results
+        ..clear()
+        ..addAll(r);
+      notifyListeners();
+    };
+  }
+
+  void _addLog(String line) {
+    logs.add(line);
+    if (logs.length > 800) logs.removeRange(0, logs.length - 800);
+  }
+
+  // ===== 本机 IP 探测 =====
+  Future<void> refreshIp({bool force = false}) async {
+    if (ipLoading) return;
+    ipLoading = true;
+    ipError = null;
+    notifyListeners();
+
+    try {
+      final loc = await IpProbe.instance.probe(forceRefresh: force);
+      location = loc;
+      netType = await IpProbe.instance.netType();
+      isVpn = netType == NetType.vpn;
+      localIpAddress = await IpProbe.instance.localIp();
+    } catch (e) {
+      ipError = e.toString();
+      // 兜底：至少拿到内网地址与网络类型
+      netType = await IpProbe.instance.netType();
+      isVpn = netType == NetType.vpn;
+      localIpAddress = await IpProbe.instance.localIp();
+      if (localIpAddress != null && location.ip.isEmpty) {
+        location = IpLocation(ip: localIpAddress!, country: '内网');
+      }
+    } finally {
+      ipLoading = false;
+      notifyListeners();
+    }
+  }
+
+  // ===== 参数 =====
+  void setParam(String key, dynamic value) {
+    params.set(key, value);
+    if (key == 'dn') downloadTotal = value as int;
+    _prefs.setString('cfst_params', params.encode());
+    notifyListeners();
+  }
+
+  void resetParams() {
+    params.resetAll();
+    _prefs.setString('cfst_params', params.encode());
+    notifyListeners();
+  }
+
+  // ===== IP 输入 =====
+  void setCustomIp(String text) {
+    customIpText = text;
+    useCustomIp = text.trim().isNotEmpty;
+    _prefs.setString('cfst_ip_text', text);
+    notifyListeners();
+  }
+
+  void clearCustomIp() {
+    customIpText = '';
+    useCustomIp = false;
+    _prefs.remove('cfst_ip_text');
+    notifyListeners();
+  }
+
+  String get paramsSummary {
+    final p = params;
+    final mode = p['httping'] == true ? 'HTTPing' : 'TCPing';
+    return '端口 ${p['port']} · $mode · 线程 ${p['n']} · ${p['t']} 次';
+  }
+
+  // ===== 测速控制 =====
+  bool get isRunning =>
+      engine.isRunning ||
+      progress.phase == RunPhase.latency ||
+      progress.phase == RunPhase.download;
+
+  Future<void> startTest() async {
+    if (isRunning) return;
+    results.clear();
+    progress = const RunProgress(phase: RunPhase.preparing, message: '准备中…');
+    notifyListeners();
+
+    try {
+      await engine.start(
+        params: params,
+        ipText: useCustomIp ? customIpText : '',
+        builtinIpv4: builtinIpv4,
+        builtinIpv6: builtinIpv6,
+      );
+    } catch (e) {
+      progress = RunProgress(phase: RunPhase.error, message: '$e');
+      _addLog('启动失败：$e');
+      notifyListeners();
+    }
+  }
+
+  Future<void> stopTest() async {
+    await engine.stop();
+  }
+
+  // ===== 复制 / 导出 =====
+  void copyResult(SpeedResult r) {
+    lastCopied = r.copyLine;
+    notifyListeners();
+  }
+
+  String? lastCopied;
+
+  String buildCopyText({int limit = 0}) {
+    final list = limit > 0 ? results.take(limit) : results;
+    return list.map((e) => e.copyLine).join('\n');
+  }
+
+  String buildCsv() {
+    final buf = StringBuffer();
+    buf.writeln('IP 地址,端口,已发送,已接收,丢包率,平均延迟,下载速度(MB/s),地区码');
+    for (final r in results) {
+      buf.writeln([
+        r.ip,
+        r.port,
+        r.sended,
+        r.received,
+        r.lossRate.toStringAsFixed(2),
+        r.delayMs.toStringAsFixed(2),
+        r.speedMBs.toStringAsFixed(2),
+        r.colo,
+      ].join(','));
+    }
+    return buf.toString();
+  }
+
+  String buildTxt() => results.map((e) => e.txtLine).join('\n');
+
+  // ===== 导航 =====
+  void goTab(int i) {
+    tabIndex = i;
+    notifyListeners();
+  }
+
+  // ===== 数字格式化 =====
+  static String num(int v) {
+    final s = v.toString();
+    final buf = StringBuffer();
+    for (var i = 0; i < s.length; i++) {
+      if (i > 0 && (s.length - i) % 3 == 0) buf.write(',');
+      buf.write(s[i]);
+    }
+    return buf.toString();
+  }
+}
