@@ -51,15 +51,24 @@ jobs:
       # 若缺失则从 Release 资产或上游下载（见 README 说明）
       # 测速引擎以原始二进制放在 assets 里（jniLibs 会被 AGP strip，损坏 Go 可执行文件），
       # 运行时解压到私有目录再执行。
+      # Android 10+ 只允许从 nativeLibraryDir 执行二进制，因此引擎必须走 jniLibs 打包；
+      # assets 里的副本仅作备份，两份必须一致。
       - name: 检查测速引擎
         run: |
-          SO=assets/engine/cfst-arm64
+          SO=android/app/src/main/jniLibs/arm64-v8a/libcfst.so
           if [ ! -f "$SO" ]; then
-            echo "::error::缺少 $SO，请确认仓库内包含测速引擎二进制"
+            echo "::error::缺少 $SO"
             exit 1
           fi
           ls -lh "$SO"
           python3 tools/check_engine.py "$SO"
+          if [ -f assets/engine/cfst-arm64 ]; then
+            if ! cmp -s "$SO" assets/engine/cfst-arm64; then
+              echo "::error::jniLibs 与 assets 的引擎二进制不一致"
+              exit 1
+            fi
+            echo "assets 副本一致"
+          fi
 
       - name: 构建 Release APK
         run: flutter build apk --release --target-platform android-arm64

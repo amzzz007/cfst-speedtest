@@ -50,12 +50,13 @@ android {
         }
     }
 
-    // Go 引擎是普通可执行文件，放在 assets 里保持原样传给运行时；
-    // jniLibs 里的副本会被 AGP strip，导致 Go 二进制损坏无法执行，
-    // 因此这里关掉对 .so 的 strip，并禁止压缩 assets 里的引擎。
+    // Android 10+ 只允许从 nativeLibraryDir 执行二进制，
+    // 因此测速引擎必须作为 jniLibs 打包；但 AGP 默认会 strip 原生库，
+    // 把 Go 编译的可执行文件破坏掉，所以这里显式保留符号（=不 strip）。
     packaging {
         jniLibs {
             keepDebugSymbols += "**/libcfst.so"
+            // true 会把 .so 解压进 APK 并由系统安装时解出，确保可执行权限
             useLegacyPackaging = true
         }
     }

@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:flutter/services.dart' show rootBundle;
 
 import 'prefs.dart';
 
@@ -44,59 +43,45 @@ class CfstEngine {
 
   /// 解析并准备引擎可执行文件路径
   ///
-  /// Android 上依次尝试：
-  /// 1. nativeLibraryDir/libcfst.so（AGP 打包的 native lib，系统允许执行）
-  /// 2. 应用私有目录下已解压的副本（从 assets 解压，chmod 755）
-  /// 3. 直接解压 assets 内置引擎
-  ///
-  /// 每步都写入日志，便于在设置页「运行日志」定位失败原因。
+  /// Android 10+ 的 W^X 限制只允许从 nativeLibraryDir 执行二进制（app 私有目录
+  /// 一律 Permission denied），所以 nativeLibraryDir 是唯一正确路径。
+  /// 若在那里找不到，则明确报错并给出日志，而不是退到必然失败的私有目录。
   Future<String> resolveBinary() async {
-    _clearDiagnostics();
-
     if (Platform.isAndroid) {
-      // 候选 1：nativeLibraryDir
-      try {
-        final libs = await _nativeLibDir();
-        _appendLog('nativeLibraryDir = ${libs ?? "(未知)"}');
-        if (libs != null) {
-          final f = File('$libs/libcfst.so');
-          final ok = await f.exists() && await _looksExecutable(f);
-          _appendLog('检查 $libs/libcfst.so → ${ok ? "可用" : "不可用"}');
-          if (ok) {
-            await _ensureExecutable(f);
-            if (await _canExec(f.path)) return f.path;
-            _appendLog('nativeLibraryDir 版本存在但无法执行，转用 assets');
-          }
-        }
-      } catch (e) {
-        _appendLog('nativeLibraryDir 探测失败：$e');
+      final libs = await _nativeLibDir();
+      _appendLog('nativeLibraryDir = ${libs ?? "(未能探测)"}');
+
+      final candidates = <String>[
+        if (libs != null) '$libs/libcfst.so',
+      ];
+      for (final c in candidates) {
+        final f = File(c);
+        final exists = await f.exists();
+        _appendLog('检查 $c → 存在=$exists');
+        if (!exists) continue;
+        final isElf = await _looksExecutable(f);
+        _appendLog('  ELF 校验=${isElf}，大小=${await f.length()}');
+        if (!isElf) continue;
+        if (await _canExec(c)) return c;
+        _appendLog('  该路径可执行性自检未通过');
       }
 
-      // 候选 2/3：私有目录解压副本 / 从 assets 解压
-      final work = await _ensureWorkDir();
-      final cached = File('${work.path}/cfst');
-      if (await cached.exists() && await _looksExecutable(cached)) {
-        await _ensureExecutable(cached);
-        if (await _canExec(cached.path)) {
-          _appendLog('使用私有目录引擎：${cached.path}');
-          return cached.path;
-        }
-        _appendLog('私有目录引擎不可执行，重新解压');
-      }
-      final extracted = await _extractEngineFromAsset();
-      if (extracted != null) return extracted;
+      throw EngineException(
+        '未能在 nativeLibraryDir 找到可执行的测速引擎。\n'
+        'Android 10+ 禁止从应用私有目录执行二进制，'
+        '引擎必须随 APK 的 jniLibs 打包并以 extractNativeLibs=true 安装。\n'
+        '诊断日志：${_log.join(" | ")}',
+      );
     }
 
-    // 桌面 / 测试
+    // 桌面 / 测试环境
     final dir = await _ensureWorkDir();
     final local = File('${dir.path}/cfst');
     if (await local.exists()) {
       await _ensureExecutable(local);
       return local.path;
     }
-    throw EngineException(
-      '找不到可执行的测速引擎。日志：${_log.join(" | ")}',
-    );
+    throw EngineException('找不到可执行的测速引擎：${local.path}');
   }
 
   /// 实跑一次 `-v` 确认引擎真的能执行（比只看文件头可靠）
@@ -135,23 +120,38 @@ class CfstEngine {
   String? _engineVersionLine;
   String? get engineVersionLine => _engineVersionLine;
 
-  void _clearDiagnostics() {}
-
+  /// 找 nativeLibraryDir：从 /proc/self/maps 里定位任意已加载的 .so 所在目录。
+  ///
+  /// libflutter.so 必定已加载，用它反推最可靠（Android 14 下 /proc/self/maps 仍可读）。
   Future<String?> _nativeLibDir() async {
-    // 通过读取 /proc/self/maps 里的 .so 路径推导（无需 platform channel）
     try {
       final maps = await File('/proc/self/maps').readAsLines();
-      for (final l in maps) {
-        final idx = l.indexOf('/data/app/');
-        if (idx < 0) continue;
-        final path = l.substring(idx).trim();
-        if (path.contains('/lib/')) {
-          final dir = path.substring(0, path.lastIndexOf('/'));
-          return dir;
+      // 优先 libflutter.so / libapp.so，其次任意 /lib/<abi>/ 路径
+      for (final line in maps) {
+        if (line.contains('libflutter.so') || line.contains('libapp.so')) {
+          final dir = _dirOfMappedSo(line);
+          if (dir != null) return dir;
         }
       }
-    } catch (_) {}
+      for (final line in maps) {
+        final dir = _dirOfMappedSo(line);
+        if (dir != null && dir.contains('/lib/')) return dir;
+      }
+    } catch (e) {
+      _appendLog('读取 /proc/self/maps 失败：$e');
+    }
     return null;
+  }
+
+  /// 从 maps 的一行里取出 .so 所在目录
+  String? _dirOfMappedSo(String line) {
+    final idx = line.indexOf('/');
+    if (idx < 0) return null;
+    final path = line.substring(idx).trim();
+    if (!path.endsWith('.so')) return null;
+    final slash = path.lastIndexOf('/');
+    if (slash <= 0) return null;
+    return path.substring(0, slash);
   }
 
   Future<void> _ensureExecutable(File f) async {
@@ -185,38 +185,7 @@ class CfstEngine {
     }
   }
 
-  /// 从 assets 解压内置引擎到私有目录（可执行）
-  Future<String?> _extractEngineFromAsset() async {
-    try {
-      final dir = await _ensureWorkDir();
-      final out = File('${dir.path}/cfst');
-      // 已解压且大小一致则复用
-      if (await out.exists()) {
-        final expect = (await _assetEngineBytes()).length;
-        if (await out.length() == expect) {
-          await _ensureExecutable(out);
-          return out.path;
-        }
-      }
-      final bytes = await _assetEngineBytes();
-      await out.writeAsBytes(bytes, flush: true);
-      await Process.run('chmod', ['755', out.path]);
-      _appendLog('已从 assets 解压引擎：${out.path}（${bytes.length} 字节）');
 
-      // 关键：从应用私有目录执行二进制需要系统允许，
-      // 先自检，失败时把真实原因写进日志
-      if (await _canExec(out.path)) return out.path;
-      return null;
-    } catch (e) {
-      _appendLog('解压内置引擎失败：$e');
-      return null;
-    }
-  }
-
-  Future<List<int>> _assetEngineBytes() async {
-    final data = await rootBundle.load('assets/engine/cfst-arm64');
-    return data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
-  }
 
   Future<Directory> _ensureWorkDir() async {
     if (_workDir != null) return _workDir!;
