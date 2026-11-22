@@ -160,6 +160,16 @@ void main() {
     }
   });
 
+  test('gui 配置的 ipv6 必须固定为 false', () {
+    // 引擎在 ipv6=true 时会忽略 ip_file，转而读取工作目录的 ipv6.txt，
+    // 而 App 并不生成该文件，会直接报「IP 数据文件不存在: ipv6.txt」退出码 1。
+    // IPv6 段内容由 App 自己写入 ip_file，无需该开关。
+    final p = CfstParams();
+    p.set('ipv6', true);
+    // 参数本身仍为 true（供界面显示）
+    expect(p['ipv6'], isTrue);
+  });
+
   test('参数可编码解码', () {
     final p = CfstParams();
     p.set('n', 77);

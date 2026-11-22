@@ -425,7 +425,11 @@ class CfstEngine {
     return {
       'ip_spec': '',
       'ip_file': ipFile,
-      'ipv6': p['ipv6'] == true,
+      // 必须固定为 false：引擎在 ipv6=true 时会忽略 ip_file、
+      // 转而读取工作目录下的 ipv6.txt（我们并不生成该文件），
+      // 导致直接报「IP 数据文件不存在: ipv6.txt」并退出码 1。
+      // IPv6 段的内容已经由我们自己写入 ip_file，无需该开关。
+      'ipv6': false,
       'port': ports.isEmpty ? 443 : ports.first,
       'ports': ports,
       'routines': p['n'],
