@@ -24,7 +24,7 @@ class CfstTabBar extends StatelessWidget {
       padding: EdgeInsets.only(bottom: bottom),
       decoration: const BoxDecoration(
         color: CfstColors.surfaceAlt,
-        border: Border(top: BorderSide(color: Color(0x0DFFFFFF))),
+        border: Border(top: BorderSide(color: Color(0x0F8A6A4A))),
       ),
       child: Row(
         children: [
@@ -87,7 +87,7 @@ class _TabItem extends StatelessWidget {
             child: Icon(
               active ? tab.activeIcon : tab.icon,
               size: active ? 22 : 23,
-              color: active ? Colors.white : CfstColors.textTertiary,
+              color: active ? CfstColors.textOnPrimary : CfstColors.textTertiary,
             ),
           ),
           const SizedBox(height: 3),

@@ -4,9 +4,11 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show rootBundle;
 import 'prefs.dart';
 
+import 'colo_regions.dart';
 import 'engine.dart';
 import 'ip_probe.dart';
 import 'models.dart';
+import '../widgets/world_map.dart';
 import 'params.dart';
 
 /// 全局应用状态（单例 + ChangeNotifier）
@@ -193,6 +195,7 @@ class AppState extends ChangeNotifier {
   Future<void> startTest() async {
     if (isRunning) return;
     results.clear();
+    testStarted = true; // 地图切到全球总览
     progress = const RunProgress(phase: RunPhase.preparing, message: '准备中…');
     notifyListeners();
 
@@ -224,6 +227,35 @@ class AppState extends ChangeNotifier {
   String? lastCopied;
   /// 最近一次错误（供界面提示）
   String? lastError;
+
+  /// 测速是否已开始过（用于切换地图为「全球总览」）
+  bool testStarted = false;
+
+  /// 按机场三字码聚合的命中统计，用于地图打点
+  List<RegionHit> get regionHits {
+    final counts = <String, int>{};
+    for (final r in results) {
+      final code = r.colo.trim().toUpperCase();
+      if (code.isEmpty || code == 'N/A') continue;
+      if (lookupColo(code) == null) continue;
+      counts[code] = (counts[code] ?? 0) + 1;
+    }
+    final hits = <RegionHit>[];
+    counts.forEach((code, n) {
+      final reg = lookupColo(code);
+      if (reg == null) return;
+      hits.add(RegionHit(
+        code: code,
+        label: reg.nameZh,
+        lon: reg.lon,
+        lat: reg.lat,
+        count: n,
+      ));
+    });
+    // 数量多的排后面，绘制时叠在上层
+    hits.sort((a, b) => a.count.compareTo(b.count));
+    return hits;
+  }
 
   String buildCopyText({int limit = 0}) {
     final list = limit > 0 ? results.take(limit) : results;

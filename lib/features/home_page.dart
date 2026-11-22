@@ -5,12 +5,20 @@ import '../core/ip_probe.dart';
 import '../core/models.dart';
 import '../core/theme.dart';
 import '../widgets/common.dart';
+import '../widgets/flag_badge.dart';
 import '../widgets/header_gradient.dart';
 import '../widgets/progress_ring.dart';
 import '../widgets/world_map.dart';
 
-/// 首页 —— 对应 HTML 版：标题「位置」+ 国家·IP 胶囊 + 世界地图 + 定位脉冲
-/// + 「内核已加载」+ 测速卡片 + 探索区。
+/// 首页
+///
+/// 结构：
+///   顶部地图区（浅橙渐变 + 国家·IP 胶囊 + 墨卡托世界地图 + 地区热度）
+///   测速卡片（进度环 / 开始·停止）
+///   结果列表（测速完成后展开，按速度排序，默认前 10 条）
+///
+/// 测速全部完成后，地图区会自动上收折叠，把空间让给结果列表；
+/// 想再看地图可以点击顶部把手，或下拉展开。
 class HomePage extends StatefulWidget {
   final AppState state;
   const HomePage({super.key, required this.state});
@@ -19,19 +27,60 @@ class HomePage extends StatefulWidget {
   State<HomePage> createState() => _HomePageState();
 }
 
-class _HomePageState extends State<HomePage> {
-  List<Path>? _mapPaths;
-
+class _HomePageState extends State<HomePage> with TickerProviderStateMixin {
   AppState get s => widget.state;
+
+  /// 地图区是否折叠（测速完成后自动设为 true）
+  bool _mapCollapsed = false;
+
+  /// 用户手动展开时，锁定不再自动折叠
+  bool _userOverrodeCollapse = false;
+
+  late final AnimationController _collapseAnim = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 520),
+    value: 0,
+  );
+
+  /// 结果列表默认展示条数
+  int _visibleCount = 10;
 
   @override
   void initState() {
     super.initState();
-    WorldMapData.load().then((p) {
-      if (mounted) setState(() => _mapPaths = p);
-    });
-    // 首帧后探测本机 IP
     WidgetsBinding.instance.addPostFrameCallback((_) => s.refreshIp());
+    _collapseAnim.addStatusListener((st) {
+      if (st == AnimationStatus.completed || st == AnimationStatus.dismissed) {
+        if (mounted) setState(() {});
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _collapseAnim.dispose();
+    super.dispose();
+  }
+
+  void _setCollapsed(bool collapsed, {bool byUser = false}) {
+    if (byUser) _userOverrodeCollapse = true;
+    if (_mapCollapsed == collapsed) return;
+    setState(() => _mapCollapsed = collapsed);
+    if (collapsed) {
+      _collapseAnim.forward();
+    } else {
+      _collapseAnim.reverse();
+    }
+  }
+
+  /// 测速刚完成：自动收起地图
+  void _maybeAutoCollapse(RunPhase phase) {
+    final finished = phase == RunPhase.done;
+    if (finished && !_mapCollapsed && !_userOverrodeCollapse && s.results.isNotEmpty) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _setCollapsed(true);
+      });
+    }
   }
 
   @override
@@ -41,93 +90,122 @@ class _HomePageState extends State<HomePage> {
       builder: (context, _) {
         final loc = s.location;
         final p = s.progress;
-        final running = p.phase == RunPhase.latency || p.phase == RunPhase.download ||
+        final running = p.phase == RunPhase.latency ||
+            p.phase == RunPhase.download ||
             p.phase == RunPhase.preparing;
 
-        return SingleChildScrollView(
-          padding: EdgeInsets.zero,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
+        _maybeAutoCollapse(p.phase);
+
+        final expandedHeight = 420.0;
+        final collapsedHeight = 64.0;
+        final mapHeight = _mapCollapsed ? collapsedHeight : expandedHeight;
+
+        return RefreshIndicator(
+          color: CfstColors.primary,
+          onRefresh: () async => _setCollapsed(false, byUser: true),
+          child: ListView(
+            padding: EdgeInsets.zero,
+            physics: const AlwaysScrollableScrollPhysics(),
             children: [
-              // ===== 顶部：标题 + 胶囊 + 地图 =====
-              SizedBox(
-                height: 400,
+              // ===== 地图区（可折叠）=====
+              AnimatedContainer(
+                duration: const Duration(milliseconds: 520),
+                curve: Curves.easeInOutCubic,
+                height: mapHeight,
                 child: Stack(
                   clipBehavior: Clip.none,
                   children: [
-                    const Positioned.fill(child: SizedBox()),
-                    // 地图
+                    // 地图本体（折叠时裁剪掉，只留把手条）
                     Positioned(
-                      top: 96,
+                      top: 0,
                       left: 0,
                       right: 0,
-                      bottom: 0,
-                      child: WorldMapView(
-                        paths: _mapPaths,
-                        pinLon: loc.hasCoords ? loc.lon : null,
-                        pinLat: loc.hasCoords ? loc.lat : null,
+                      height: expandedHeight,
+                      child: Stack(
+                        children: [
+                          Positioned(
+                            top: 96,
+                            left: 0,
+                            right: 0,
+                            bottom: 0,
+                            child: WorldMapView(
+                              selfLon: loc.hasCoords ? loc.lon : null,
+                              selfLat: loc.hasCoords ? loc.lat : null,
+                              hits: s.regionHits,
+                              globalView: s.testStarted,
+                            ),
+                          ),
+                          HeaderGradient(
+                            height: 300,
+                            title: '位置',
+                            titleTop: 24,
+                            capsuleTop: 68,
+                            capsule: LocationPill(
+                              country: s.ipLoading ? '定位中' : loc.shortCountry,
+                              ip: s.ipLoading ? '···' : loc.displayIp,
+                              loading: s.ipLoading,
+                              onTap: () => s.refreshIp(force: true),
+                            ),
+                          ),
+                        ],
                       ),
                     ),
-                    // 顶部渐变 + 标题 + 胶囊
-                    HeaderGradient(
-                      height: 300,
-                      title: '位置',
-                      titleTop: 26,
-                      capsuleTop: 72,
-                      capsule: LocationPill(
-                        country: s.ipLoading ? '定位中' : loc.shortCountry,
-                        ip: s.ipLoading ? '···' : loc.displayIp,
-                        loading: s.ipLoading,
-                        onTap: () => s.refreshIp(force: true),
+                    // 折叠时盖一层页面底色，隐藏地图内容
+                    if (_mapCollapsed)
+                      Positioned(
+                        top: 0,
+                        left: 0,
+                        right: 0,
+                        height: collapsedHeight,
+                        child: ColoredBox(color: CfstColors.bg),
+                      ),
+                    // 折叠把手（始终显示，点击切换）
+                    Positioned(
+                      top: _mapCollapsed ? 8 : expandedHeight - 44,
+                      left: 0,
+                      right: 0,
+                      child: Center(
+                        child: _MapHandle(
+                          collapsed: _mapCollapsed,
+                          summary: _mapCollapsed
+                              ? (s.results.isEmpty
+                                  ? '展开地图'
+                                  : '${s.regionHits.length} 个地区 · ${s.results.length} 个 IP · 展开地图')
+                              : '收起地图',
+                          onTap: () => _setCollapsed(!_mapCollapsed, byUser: true),
+                        ),
                       ),
                     ),
                   ],
                 ),
               ),
 
-              // ===== 内核已加载 =====
+              // ===== 内核状态条 =====
               Padding(
-                padding: const EdgeInsets.fromLTRB(20, 10, 20, 8),
+                padding: const EdgeInsets.fromLTRB(18, 6, 18, 8),
                 child: Row(
                   children: [
                     Container(
-                      width: 7,
-                      height: 7,
+                      width: 6,
+                      height: 6,
                       decoration: BoxDecoration(
                         shape: BoxShape.circle,
                         color: s.engineReady ? CfstColors.mint : CfstColors.warning,
-                        boxShadow: [
-                          BoxShadow(
-                            color: (s.engineReady ? CfstColors.mint : CfstColors.warning)
-                                .withValues(alpha: 0.6),
-                            blurRadius: 8,
-                          ),
-                        ],
                       ),
                     ),
-                    const SizedBox(width: 8),
-                    Text(
-                      s.engineReady ? '内核已加载 · ${s.engineVersion}' : '内核未就绪',
-                      style: const TextStyle(
-                        fontSize: 13.5,
-                        fontWeight: FontWeight.w500,
-                        letterSpacing: 0.3,
-                        color: CfstColors.textSecondary,
+                    const SizedBox(width: 7),
+                    Expanded(
+                      child: Text(
+                        s.engineReady ? '引擎就绪 · ${s.engineVersion}' : '引擎未就绪',
+                        style: const TextStyle(
+                          fontSize: 11.5,
+                          color: CfstColors.textSecondary,
+                        ),
+                        overflow: TextOverflow.ellipsis,
                       ),
                     ),
-                    const Spacer(),
                     if (s.netType != null)
-                      CfstChip(
-                        label: s.netType!.label,
-                        color: CfstColors.mint,
-                      ),
-                    if (s.isVpn) ...[
-                      const SizedBox(width: 6),
-                      const CfstChip(
-                        label: 'VPN/代理',
-                        color: CfstColors.warning,
-                      ),
-                    ],
+                      CfstChip(label: s.netType!.label, color: CfstColors.mint),
                   ],
                 ),
               ),
@@ -138,53 +216,18 @@ class _HomePageState extends State<HomePage> {
                 child: _SpeedCard(state: s, running: running),
               ),
 
-              // ===== 最近结果 =====
+              // ===== 结果列表 =====
               if (s.results.isNotEmpty)
                 Padding(
-                  padding: const EdgeInsets.fromLTRB(20, 20, 20, 0),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      SectionTitle('最近结果', action: '查看全部', onAction: () => s.goTab(1)),
-                      for (final r in s.results.take(3))
-                        Padding(
-                          padding: const EdgeInsets.only(bottom: 8),
-                          child: ResultRow(result: r, state: s),
-                        ),
-                    ],
+                  padding: const EdgeInsets.fromLTRB(16, 18, 16, 0),
+                  child: _ResultSection(
+                    state: s,
+                    visibleCount: _visibleCount,
+                    onShowMore: (n) => setState(() => _visibleCount = n),
                   ),
                 ),
 
-              // ===== 探索 =====
-              Padding(
-                padding: const EdgeInsets.fromLTRB(20, 18, 20, 24),
-                child: Row(
-                  children: [
-                    const Text(
-                      '探索',
-                      style: TextStyle(
-                        fontSize: 15,
-                        fontWeight: FontWeight.w600,
-                        color: CfstColors.textPrimary,
-                        letterSpacing: 0.5,
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    Text(
-                      'IP 输入 · 参数 · 结果',
-                      style: TextStyle(
-                        fontSize: 13,
-                        color: CfstColors.textTertiary.withValues(alpha: 0.55),
-                        letterSpacing: 1.2,
-                      ),
-                    ),
-                    const Spacer(),
-                    Icon(Icons.chevron_right,
-                        size: 18, color: CfstColors.textTertiary.withValues(alpha: 0.6)),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 8),
+              const SizedBox(height: 24),
             ],
           ),
         );
@@ -193,6 +236,62 @@ class _HomePageState extends State<HomePage> {
   }
 }
 
+/// 地图折叠把手
+class _MapHandle extends StatelessWidget {
+  final bool collapsed;
+  final String summary;
+  final VoidCallback onTap;
+
+  const _MapHandle({
+    required this.collapsed,
+    required this.summary,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTap: onTap,
+      behavior: HitTestBehavior.opaque,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+        decoration: BoxDecoration(
+          color: Colors.white.withValues(alpha: 0.92),
+          borderRadius: BorderRadius.circular(20),
+          border: Border.all(color: const Color(0x22E8823A)),
+          boxShadow: [
+            BoxShadow(
+              color: const Color(0x148A6A4A),
+              blurRadius: 12,
+              offset: const Offset(0, 4),
+            ),
+          ],
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              collapsed ? Icons.keyboard_arrow_down_rounded : Icons.keyboard_arrow_up_rounded,
+              size: 18,
+              color: CfstColors.primarySoft,
+            ),
+            const SizedBox(width: 4),
+            Text(
+              summary,
+              style: const TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w500,
+                color: CfstColors.primarySoft,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// 测速卡片
 class _SpeedCard extends StatelessWidget {
   final AppState state;
   final bool running;
@@ -204,20 +303,20 @@ class _SpeedCard extends StatelessWidget {
     final s = state;
 
     return Container(
-      padding: const EdgeInsets.all(18),
+      padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
         gradient: const LinearGradient(
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
           colors: [CfstColors.cardTop, CfstColors.card],
         ),
-        borderRadius: BorderRadius.circular(22),
-        border: Border.all(color: const Color(0x12FFFFFF)),
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: const Color(0x148A6A4A)),
         boxShadow: [
           BoxShadow(
-            color: Colors.black.withValues(alpha: 0.35),
-            blurRadius: 24,
-            offset: const Offset(0, 10),
+            color: const Color(0x148A6A4A),
+            blurRadius: 20,
+            offset: const Offset(0, 8),
           ),
         ],
       ),
@@ -225,48 +324,41 @@ class _SpeedCard extends StatelessWidget {
         children: [
           Row(
             children: [
-              // 闪电图标
               Container(
-                width: 44,
-                height: 44,
+                width: 40,
+                height: 40,
                 decoration: BoxDecoration(
-                  color: CfstColors.mint,
-                  borderRadius: BorderRadius.circular(12),
-                  boxShadow: [
-                    BoxShadow(
-                      color: CfstColors.mint.withValues(alpha: 0.28),
-                      blurRadius: 11,
-                      offset: const Offset(0, 4),
+                  color: CfstColors.primaryTint,
+                  borderRadius: BorderRadius.circular(11),
+                ),
+                child: const Icon(Icons.bolt_rounded,
+                    size: 22, color: CfstColors.primaryDeep),
+              ),
+              const SizedBox(width: 11),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      '网络测速',
+                      style: TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w600,
+                        color: CfstColors.textPrimary,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      s.paramsSummary,
+                      style: const TextStyle(
+                        fontSize: 11,
+                        color: CfstColors.textTertiary,
+                      ),
+                      overflow: TextOverflow.ellipsis,
                     ),
                   ],
                 ),
-                child: const Icon(Icons.bolt, size: 24, color: Color(0xFF10131A)),
               ),
-              const SizedBox(width: 12),
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text(
-                    '网络测速',
-                    style: TextStyle(
-                      fontSize: 16,
-                      fontWeight: FontWeight.w600,
-                      color: CfstColors.textPrimary,
-                      letterSpacing: 0.5,
-                    ),
-                  ),
-                  const SizedBox(height: 3),
-                  Text(
-                    '${s.paramsSummary}',
-                    style: const TextStyle(
-                      fontSize: 11.5,
-                      color: CfstColors.textTertiary,
-                    ),
-                  ),
-                ],
-              ),
-              const Spacer(),
-              // 实时速度
               if (running)
                 Column(
                   crossAxisAlignment: CrossAxisAlignment.end,
@@ -274,77 +366,61 @@ class _SpeedCard extends StatelessWidget {
                     Text(
                       p.currentSpeed.toStringAsFixed(1),
                       style: const TextStyle(
-                        fontSize: 22,
+                        fontSize: 20,
                         fontWeight: FontWeight.w600,
                         color: CfstColors.primarySoft,
                         fontFeatures: [FontFeature.tabularFigures()],
                       ),
                     ),
-                    const Text(
-                      'MB/s 实时',
-                      style: TextStyle(fontSize: 10, color: CfstColors.textTertiary),
-                    ),
+                    const Text('MB/s',
+                        style: TextStyle(fontSize: 9.5, color: CfstColors.textTertiary)),
                   ],
-                )
-              else
-                InkWell(
-                  onTap: () => s.goTab(2),
-                  borderRadius: BorderRadius.circular(8),
-                  child: const Padding(
-                    padding: EdgeInsets.all(6),
-                    child: Icon(Icons.info_outline,
-                        size: 22, color: CfstColors.textTertiary),
-                  ),
                 ),
             ],
           ),
-          const SizedBox(height: 14),
-          // 进度环 / 空闲态
+          const SizedBox(height: 12),
           if (running || p.phase == RunPhase.done || p.phase == RunPhase.stopped)
             Row(
               children: [
                 ProgressRing(
                   ratio: p.ratio,
-                  size: 128,
+                  size: 120,
                   running: running,
                   centerTop: running ? '${(p.ratio * 100).round()}%' : '完成',
                   centerMid: p.phase == RunPhase.download
-                      ? '下载测速 ${p.done}/${p.total > 0 ? p.total : s.downloadTotal}'
-                      : '延迟测速 ${p.done}/${p.total}',
+                      ? '下载 ${p.done}/${p.total > 0 ? p.total : s.downloadTotal}'
+                      : '延迟 ${p.done}/${p.total}',
                   centerBottom: '用时 ${_fmtDur(p.elapsed)}',
                 ),
-                const SizedBox(width: 16),
+                const SizedBox(width: 14),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       _kv('可用', '${p.usable}', CfstColors.mint),
-                      const SizedBox(height: 10),
+                      const SizedBox(height: 9),
                       _kv('阶段', p.phase.label, CfstColors.primarySoft),
-                      const SizedBox(height: 10),
+                      const SizedBox(height: 9),
                       _kv('已测', '${p.done}', CfstColors.textPrimary),
                     ],
                   ),
                 ),
               ],
             ),
-          // 进度消息（引擎提示、0 结果诊断等）
           if (p.message.isNotEmpty) ...[
             const SizedBox(height: 10),
             Container(
               width: double.infinity,
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+              padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
               decoration: BoxDecoration(
-                color: (p.phase == RunPhase.error
-                        ? CfstColors.danger
-                        : CfstColors.primary)
-                    .withValues(alpha: 0.12),
-                borderRadius: BorderRadius.circular(10),
+                color: (p.phase == RunPhase.error ? CfstColors.danger : CfstColors.primary)
+                    .withValues(alpha: 0.10),
+                borderRadius: BorderRadius.circular(9),
               ),
               child: Text(
                 p.message,
                 style: TextStyle(
-                  fontSize: 11.5,
+                  fontSize: 11,
                   height: 1.5,
                   color: p.phase == RunPhase.error
                       ? CfstColors.danger
@@ -353,8 +429,7 @@ class _SpeedCard extends StatelessWidget {
               ),
             ),
           ],
-          const SizedBox(height: 14),
-          // 按钮
+          const SizedBox(height: 13),
           Row(
             children: [
               Expanded(
@@ -370,7 +445,6 @@ class _SpeedCard extends StatelessWidget {
                           final err = s.lastError;
                           if (err != null) {
                             s.lastError = null;
-                            // 引擎错误往往包含完整命令行与诊断日志，用可滚动弹窗展示
                             await showDetailDialog(
                               context,
                               title: '引擎启动失败',
@@ -399,14 +473,17 @@ class _SpeedCard extends StatelessWidget {
   Widget _kv(String k, String v, Color c) => Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
-          Text(k, style: const TextStyle(fontSize: 12, color: CfstColors.textTertiary)),
-          Text(
-            v,
-            style: TextStyle(
-              fontSize: 15,
-              fontWeight: FontWeight.w600,
-              color: c,
-              fontFeatures: const [FontFeature.tabularFigures()],
+          Text(k, style: const TextStyle(fontSize: 11.5, color: CfstColors.textTertiary)),
+          Flexible(
+            child: Text(
+              v,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 14,
+                fontWeight: FontWeight.w600,
+                color: c,
+                fontFeatures: const [FontFeature.tabularFigures()],
+              ),
             ),
           ),
         ],
@@ -414,12 +491,62 @@ class _SpeedCard extends StatelessWidget {
 
   static String _fmtDur(Duration d) {
     final m = d.inMinutes.remainder(60).toString().padLeft(2, '0');
-    final sec = d.inSeconds.remainder(60).toString().padLeft(2, '0');
-    return '$m:$sec';
+    final s = d.inSeconds.remainder(60).toString().padLeft(2, '0');
+    return '$m:$s';
   }
 }
 
-/// 一行结果（首页/结果页共用）
+/// 结果区：按速度排序，默认前 10 条，可展开更多
+class _ResultSection extends StatelessWidget {
+  final AppState state;
+  final int visibleCount;
+  final ValueChanged<int> onShowMore;
+
+  const _ResultSection({
+    required this.state,
+    required this.visibleCount,
+    required this.onShowMore,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final sorted = [...state.results]..sort((a, b) => b.speedMBs.compareTo(a.speedMBs));
+    final shown = sorted.take(visibleCount).toList();
+    final hasMore = sorted.length > visibleCount;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        SectionTitle(
+          '测速结果',
+          action: hasMore ? '显示全部 ${sorted.length} 个' : null,
+          onAction: hasMore ? () => onShowMore(sorted.length) : null,
+        ),
+        for (final r in shown)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: ResultRow(result: r, state: state),
+          ),
+        if (hasMore)
+          Padding(
+            padding: const EdgeInsets.only(top: 2),
+            child: Center(
+              child: TextButton(
+                onPressed: () => onShowMore(visibleCount + 10),
+                style: TextButton.styleFrom(
+                  foregroundColor: CfstColors.primarySoft,
+                  textStyle: const TextStyle(fontSize: 12.5),
+                ),
+                child: Text('再显示 10 个（还有 ${sorted.length - visibleCount} 个）'),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+/// 一行结果：IP + 地区码 + 半透明国旗背景 + 速度
 class ResultRow extends StatelessWidget {
   final SpeedResult result;
   final AppState state;
@@ -435,23 +562,22 @@ class ResultRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colo = result.colo == 'N/A' ? null : result.colo;
+
     return CfstCard(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-      onTap: () {
-        state.copyResult(result);
-      },
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      onTap: () => state.copyResult(result),
       child: Row(
         children: [
           // 左侧强调条
           Container(
             width: 3,
-            height: 36,
+            height: 34,
             decoration: BoxDecoration(
               color: CfstColors.primary,
               borderRadius: BorderRadius.circular(2),
             ),
           ),
-          const SizedBox(width: 12),
+          const SizedBox(width: 10),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -459,7 +585,7 @@ class ResultRow extends StatelessWidget {
                 Text(
                   result.address,
                   style: const TextStyle(
-                    fontSize: 14.5,
+                    fontSize: 13.5,
                     fontWeight: FontWeight.w600,
                     color: CfstColors.textPrimary,
                     fontFeatures: [FontFeature.tabularFigures()],
@@ -467,38 +593,36 @@ class ResultRow extends StatelessWidget {
                 ),
                 const SizedBox(height: 3),
                 Text(
-                  '#${colo ?? 'N/A'} · ${result.delayMs.toStringAsFixed(0)} ms · 丢包 ${(result.lossRate * 100).toStringAsFixed(0)}%',
+                  '${result.delayMs.toStringAsFixed(0)} ms · 丢包 ${(result.lossRate * 100).toStringAsFixed(0)}%',
                   style: const TextStyle(
-                    fontSize: 11.5,
+                    fontSize: 10.5,
                     color: CfstColors.textTertiary,
                   ),
                 ),
               ],
             ),
           ),
-          if (showSpeed)
+          if (showSpeed) ...[
             Column(
               crossAxisAlignment: CrossAxisAlignment.end,
               children: [
                 Text(
                   result.speedMBs.toStringAsFixed(2),
                   style: const TextStyle(
-                    fontSize: 15.5,
-                    fontWeight: FontWeight.w600,
+                    fontSize: 14.5,
+                    fontWeight: FontWeight.w700,
                     color: CfstColors.mint,
                     fontFeatures: [FontFeature.tabularFigures()],
                   ),
                 ),
-                const Text(
-                  'MB/s',
-                  style: TextStyle(fontSize: 9.5, color: CfstColors.textTertiary),
-                ),
+                const Text('MB/s',
+                    style: TextStyle(fontSize: 9, color: CfstColors.textTertiary)),
               ],
             ),
-          if (colo != null) ...[
             const SizedBox(width: 10),
-            CfstChip(label: colo, color: CfstColors.primarySoft, outlined: true),
           ],
+          // 地区码徽标（内含半透明国旗背景）
+          if (colo != null) FlagBadge(code: colo),
         ],
       ),
     );

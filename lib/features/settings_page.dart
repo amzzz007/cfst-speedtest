@@ -351,7 +351,7 @@ class SettingsPage extends StatelessWidget {
                     hintText: '103.21.244.211:2087\n104.16.1.1\n172.64.0.0/24\n# 注释行会被跳过',
                     hintStyle: const TextStyle(fontSize: 12.5, color: CfstColors.textTertiary),
                     filled: true,
-                    fillColor: const Color(0xFF1B1C26),
+                    fillColor: CfstColors.fieldBg,
                     border: OutlineInputBorder(
                       borderRadius: BorderRadius.circular(12),
                       borderSide: BorderSide.none,

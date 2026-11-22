@@ -6,228 +6,552 @@ import 'package:flutter/services.dart';
 
 import '../core/theme.dart';
 
-/// 球面墨卡托投影世界地图（数据取自 HTML 设计稿的 WORLD_DATA）
+/// 墨卡托投影：把经纬度映射到单位平面坐标
 ///
-/// 设计稿坐标：R=502 px/rad，中心经度 -106°，中心纬度 37.8°，画布 1080x930，
-/// 投影中心在 (540, 465)。Flutter 里按尺寸等比缩放绘制。
+/// 采用标准 Web 墨卡托（与网络地图一致）：
+///   x = (lon + 180) / 360                       → 0..1
+///   y = (1 - ln(tan(lat) + sec(lat)) / π) / 2   → 0..1（北为 0）
+class MercatorProjection {
+  /// 纬度上限（Web 墨卡托截断在 ±85.0511°）
+  static const double maxLat = 85.05112878;
+
+  /// 经度 → 归一化 x（0..1）
+  static double lonToX(double lon) => (lon + 180.0) / 360.0;
+
+  /// 纬度 → 归一化 y（0..1，北半球在上）
+  static double latToY(double lat) {
+    final clamped = lat.clamp(-maxLat, maxLat);
+    final rad = clamped * math.pi / 180.0;
+    final y = math.log(math.tan(math.pi / 4 + rad / 2));
+    return (1.0 - y / math.pi) / 2.0;
+  }
+
+  /// 归一化坐标 → 像素（给定视口中心与缩放）
+  static Offset project(
+    double lon,
+    double lat, {
+    required Size size,
+    required Offset center, // 归一化中心（0..1）
+    required double zoom,
+  }) {
+    final nx = lonToX(lon);
+    final ny = latToY(lat);
+    return Offset(
+      (nx - center.dx) * size.width * zoom + size.width / 2,
+      (ny - center.dy) * size.height * zoom + size.height / 2,
+    );
+  }
+
+  /// 反向：像素 → 经纬度
+  static Offset unproject(
+    Offset px, {
+    required Size size,
+    required Offset center,
+    required double zoom,
+  }) {
+    final nx = (px.dx - size.width / 2) / (size.width * zoom) + center.dx;
+    final ny = (px.dy - size.height / 2) / (size.height * zoom) + center.dy;
+    final lon = nx * 360.0 - 180.0;
+    final rad = math.atan(_sinh(math.pi * (1 - 2 * ny)));
+    final lat = rad * 180.0 / math.pi;
+    return Offset(lon, lat);
+  }
+
+  static double _sinh(double x) => (math.exp(x) - math.exp(-x)) / 2;
+}
+
+/// 地图绘制：世界轮廓 + 测速地区热度点
 class WorldMapPainter extends CustomPainter {
-  final List<Path> landPaths;
-  final Color fill;
-  final Color stroke;
+  final List<MapCountry> countries;
+  final Offset center;
+  final double zoom;
+  final List<RegionHit> hits;
+  final int maxHit;
 
   WorldMapPainter({
-    required this.landPaths,
-    this.fill = CfstColors.landFill,
-    this.stroke = CfstColors.landStroke,
+    required this.countries,
+    required this.center,
+    required this.zoom,
+    this.hits = const [],
+    this.maxHit = 1,
   });
 
   @override
   void paint(Canvas canvas, Size size) {
-    final paintFill = Paint()
-      ..color = fill
+    // 背景
+    canvas.drawRect(
+      Offset.zero & size,
+      Paint()..color = CfstColors.mapBg,
+    );
+
+    final landFill = Paint()
+      ..color = CfstColors.landFill
       ..style = PaintingStyle.fill
       ..isAntiAlias = true;
-    final paintStroke = Paint()
-      ..color = stroke
+    final landStroke = Paint()
+      ..color = CfstColors.landStroke
       ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.1
+      ..strokeWidth = 0.6
       ..strokeJoin = StrokeJoin.round
-      ..strokeCap = StrokeCap.round
       ..isAntiAlias = true;
 
+    // 绘制陆地：对每个顶点做墨卡托投影
     canvas.save();
-    canvas.scale(size.width / kMapDesignWidth, size.height / kMapDesignHeight);
-    for (final p in landPaths) {
-      canvas.drawPath(p, paintFill);
-      canvas.drawPath(p, paintStroke);
+    canvas.clipRect(Offset.zero & size);
+    for (final c in countries) {
+      for (final ring in c.rings) {
+        if (ring.length < 3) continue;
+        final path = Path();
+        var started = false;
+        double? prevX;
+        for (final pt in ring) {
+          final p = MercatorProjection.project(
+            pt[0],
+            pt[1],
+            size: size,
+            center: center,
+            zoom: zoom,
+          );
+          // 跨 180° 经线时断开，避免横穿整幅地图的连线
+          if (prevX != null && (p.dx - prevX).abs() > size.width * zoom * 0.5) {
+            started = false;
+          }
+          if (!started) {
+            path.moveTo(p.dx, p.dy);
+            started = true;
+          } else {
+            path.lineTo(p.dx, p.dy);
+          }
+          prevX = p.dx;
+        }
+        path.close();
+        canvas.drawPath(path, landFill);
+        canvas.drawPath(path, landStroke);
+      }
     }
     canvas.restore();
+
+    // 绘制地区热度
+    for (final h in hits) {
+      final p = MercatorProjection.project(
+        h.lon,
+        h.lat,
+        size: size,
+        center: center,
+        zoom: zoom,
+      );
+      if (p.dx < -80 || p.dx > size.width + 80 || p.dy < -80 || p.dy > size.height + 80) {
+        continue;
+      }
+      _paintRegion(canvas, p, h.count);
+    }
+  }
+
+  /// 地区热度点：数量越多，颜色越深、光晕越大
+  void _paintRegion(Canvas canvas, Offset p, int count) {
+    // 强度 0..1（按最大数量归一，至少给一点可见度）
+    final intensity = maxHit <= 1 ? 1.0 : (count / maxHit).clamp(0.25, 1.0);
+
+    // 外圈光晕
+    final glowRadius = 10 + 14 * intensity;
+    canvas.drawCircle(
+      p,
+      glowRadius,
+      Paint()
+        ..shader = RadialGradient(
+          colors: [
+            CfstColors.regionDeep.withValues(alpha: 0.45 * intensity),
+            CfstColors.regionDeep.withValues(alpha: 0),
+          ],
+        ).createShader(Rect.fromCircle(center: p, radius: glowRadius)),
+    );
+
+    // 实心点：颜色随数量加深
+    final dotColor = Color.lerp(
+      CfstColors.regionLight,
+      CfstColors.regionDeep,
+      intensity,
+    )!;
+    canvas.drawCircle(p, 3 + 2.5 * intensity, Paint()..color = dotColor);
+    // 白色描边让点在深色陆地上更清晰
+    canvas.drawCircle(
+      p,
+      3 + 2.5 * intensity,
+      Paint()
+        ..color = Colors.white
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.2,
+    );
   }
 
   @override
   bool shouldRepaint(covariant WorldMapPainter old) =>
-      old.fill != fill || old.stroke != stroke || old.landPaths != landPaths;
+      old.center != center ||
+      old.zoom != zoom ||
+      old.hits.length != hits.length ||
+      old.maxHit != maxHit ||
+      old.countries != countries;
 }
 
-const double kMapDesignWidth = 1080;
-const double kMapDesignHeight = 930;
+/// 国家轮廓（扁平化后的经纬度环）
+class MapCountry {
+  final String name;
+  final List<List<List<double>>> rings; // 每个环是 [lon, lat] 列表
 
-/// 墨卡托投影参数（与 HTML 保持一致）
-class MercatorProjection {
-  static const double r = 502;
-  static const double lon0 = -106 * math.pi / 180;
-  static const double lat0 = 37.8 * math.pi / 180;
-  static const double cx = 540;
-  static const double cy = 465;
-  static final double _y0 = math.log(math.tan(math.pi / 4 + lat0 / 2));
-
-  static Offset project(double lon, double lat) {
-    final x = cx + r * (lon * math.pi / 180 - lon0);
-    final y = math.log(math.tan(math.pi / 4 + (lat * math.pi / 180) / 2));
-    return Offset(x, cy - r * (y - _y0));
-  }
+  MapCountry(this.name, this.rings);
 }
 
-/// 世界地图数据加载器（asset → List<Path>）
+/// 某个地区（机场/城市）命中统计
+class RegionHit {
+  final String code; // 三字码，如 HKG
+  final String label; // 中文名，如 香港
+  final double lon;
+  final double lat;
+  final int count;
+
+  const RegionHit({
+    required this.code,
+    required this.label,
+    required this.lon,
+    required this.lat,
+    required this.count,
+  });
+}
+
+/// 地图数据加载器
 class WorldMapData {
-  static List<Path>? _cache;
+  static List<MapCountry>? _cache;
 
-  static Future<List<Path>> load() async {
+  static Future<List<MapCountry>> load() async {
     if (_cache != null) return _cache!;
     final raw = await rootBundle.loadString('assets/data/world.json');
     final list = jsonDecode(raw) as List<dynamic>;
-    final paths = <Path>[];
+    final out = <MapCountry>[];
     for (final f in list) {
       final m = f as Map<String, dynamic>;
+      final name = (m['n'] ?? '') as String;
       final type = m['t'] as String;
-      final path = Path();
+      final rings = <List<List<double>>>[];
+
+      void addRing(List<dynamic> flat) {
+        final pts = <List<double>>[];
+        for (var i = 0; i + 1 < flat.length; i += 2) {
+          pts.add([(flat[i] as num).toDouble(), (flat[i + 1] as num).toDouble()]);
+        }
+        if (pts.length >= 3) rings.add(pts);
+      }
+
       if (type == 'P') {
         for (final ring in (m['r'] as List<dynamic>)) {
-          _addRing(path, ring as List<dynamic>);
+          addRing(ring as List<dynamic>);
         }
       } else {
         for (final poly in (m['r'] as List<dynamic>)) {
           for (final ring in (poly as List<dynamic>)) {
-            _addRing(path, ring as List<dynamic>);
+            addRing(ring as List<dynamic>);
           }
         }
       }
-      paths.add(path);
+      out.add(MapCountry(name, rings));
     }
-    _cache = paths;
-    return paths;
-  }
-
-  static void _addRing(Path path, List<dynamic> flat) {
-    if (flat.length < 6) return;
-    for (var i = 0; i + 1 < flat.length; i += 2) {
-      final lon = (flat[i] as num).toDouble();
-      final lat = (flat[i + 1] as num).toDouble();
-      final p = MercatorProjection.project(lon, lat);
-      if (i == 0) {
-        path.moveTo(p.dx, p.dy);
-      } else {
-        path.lineTo(p.dx, p.dy);
-      }
-    }
-    path.close();
+    _cache = out;
+    return out;
   }
 }
 
-/// 地图 + 定位脉冲点
-class WorldMapView extends StatelessWidget {
-  final List<Path>? paths;
-  final double? pinLon;
-  final double? pinLat;
-  final double scale; // 缩放（>1 放大）
-  final Offset focus; // 归一化焦点 0~1
+/// 地图视图：支持中心/缩放动画、本机定位、测速地区热度打点
+class WorldMapView extends StatefulWidget {
+  /// 本机位置（用于「定位到所在区域」）
+  final double? selfLon;
+  final double? selfLat;
+
+  /// 测速命中的地区
+  final List<RegionHit> hits;
+
+  /// 是否处于「全球总览」状态（测速开始时设为 true）
+  final bool globalView;
 
   const WorldMapView({
     super.key,
-    required this.paths,
-    this.pinLon,
-    this.pinLat,
-    this.scale = 1.0,
-    this.focus = const Offset(0.5, 0.5),
+    this.selfLon,
+    this.selfLat,
+    this.hits = const [],
+    this.globalView = false,
   });
 
   @override
+  State<WorldMapView> createState() => _WorldMapViewState();
+}
+
+class _WorldMapViewState extends State<WorldMapView>
+    with SingleTickerProviderStateMixin {
+  List<MapCountry>? _countries;
+
+  /// 视口中心（归一化 0..1）
+  Offset _center = const Offset(0.5, 0.5);
+
+  /// 缩放倍数（1 = 全球铺满）
+  double _zoom = 1.0;
+
+  /// 是否已锁定视野（测速开始后不再被本机定位拉走）
+  bool _focusLocked = false;
+
+  late final AnimationController _anim = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 900),
+  );
+  Offset _fromCenter = const Offset(0.5, 0.5);
+  Offset _toCenter = const Offset(0.5, 0.5);
+  double _fromZoom = 1.0;
+  double _toZoom = 1.0;
+
+  @override
+  void initState() {
+    super.initState();
+    WorldMapData.load().then((c) {
+      if (mounted) setState(() => _countries = c);
+    });
+    // 若创建时已带本机坐标，首帧后就定位过去
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (widget.globalView) return;
+      if (widget.selfLon != null && widget.selfLat != null) {
+        _focusOnSelf(widget.selfLon!, widget.selfLat!);
+      }
+    });
+    _anim.addListener(() {
+      final t = Curves.easeInOutCubic.transform(_anim.value);
+      setState(() {
+        _center = Offset.lerp(_fromCenter, _toCenter, t)!;
+        _zoom = _fromZoom + (_toZoom - _fromZoom) * t;
+      });
+    });
+  }
+
+  @override
+  void didUpdateWidget(covariant WorldMapView old) {
+    super.didUpdateWidget(old);
+
+    // 测速开始：缩放到全球范围，便于观察各地分布
+    if (widget.globalView && !old.globalView) {
+      _focusLocked = true;
+      _animateTo(const Offset(0.5, 0.42), 1.0);
+      return;
+    }
+
+    // 测速前：定位到本机所在区域
+    final selfChanged =
+        widget.selfLon != old.selfLon || widget.selfLat != old.selfLat;
+    if (selfChanged && widget.selfLon != null && widget.selfLat != null) {
+      _focusOnSelf(widget.selfLon!, widget.selfLat!);
+    }
+  }
+
+  /// 把视口聚焦到本机所在区域（放大到区域级）
+  void _focusOnSelf(double lon, double lat) {
+    if (_focusLocked) return;
+    final cx = MercatorProjection.lonToX(lon);
+    final cy = MercatorProjection.latToY(lat);
+    _animateTo(Offset(cx, cy), 3.6);
+  }
+
+  void _animateTo(Offset center, double zoom) {
+    if (!mounted) return;
+    _fromCenter = _center;
+    _fromZoom = _zoom;
+    _toCenter = Offset(center.dx.clamp(0.0, 1.0), center.dy.clamp(0.0, 1.0));
+    _toZoom = zoom;
+    _anim.forward(from: 0);
+  }
+
+  @override
+  void dispose() {
+    _anim.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final maxHit = widget.hits.fold<int>(1, (m, h) => h.count > m ? h.count : m);
+
     return LayoutBuilder(
       builder: (context, box) {
-        final w = box.maxWidth;
-        final h = box.maxHeight;
-        return ClipRect(
-          child: Stack(
-            children: [
-              Positioned.fill(
-                child: Transform.scale(
-                  scale: scale,
-                  alignment: Alignment(
-                    (focus.dx * 2 - 1).clamp(-1.0, 1.0),
-                    (focus.dy * 2 - 1).clamp(-1.0, 1.0),
-                  ),
-                  child: CustomPaint(
-                    painter: WorldMapPainter(landPaths: paths ?? const <Path>[]),
-                    size: Size(w, h),
-                  ),
+        final size = Size(box.maxWidth, box.maxHeight);
+        return Stack(
+          children: [
+            Positioned.fill(
+              child: CustomPaint(
+                painter: WorldMapPainter(
+                  countries: _countries ?? const [],
+                  center: _center,
+                  zoom: _zoom,
+                  hits: widget.hits,
+                  maxHit: maxHit,
                 ),
               ),
-              if (pinLon != null && pinLat != null)
-                ..._buildPin(w, h, focus, scale),
-              // 底部渐隐
-              Positioned(
-                left: 0,
-                right: 0,
-                bottom: 0,
-                height: h * 0.24,
-                child: IgnorePointer(
-                  child: DecoratedBox(
-                    decoration: BoxDecoration(
-                      gradient: LinearGradient(
-                        begin: Alignment.topCenter,
-                        end: Alignment.bottomCenter,
-                        colors: [
-                          CfstColors.surface.withValues(alpha: 0),
-                          CfstColors.surface.withValues(alpha: 0.85),
-                          CfstColors.surface,
-                        ],
-                        stops: const [0, 0.78, 1],
-                      ),
+            ),
+            // 本机定位标记
+            if (widget.selfLon != null && widget.selfLat != null)
+              _buildSelfPin(size),
+            // 地区数量标签
+            ..._buildHitLabels(size),
+            // 底部渐隐
+            Positioned(
+              left: 0,
+              right: 0,
+              bottom: 0,
+              height: size.height * 0.18,
+              child: IgnorePointer(
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      colors: [
+                        CfstColors.mapBg.withValues(alpha: 0),
+                        CfstColors.mapBg.withValues(alpha: 0.9),
+                        CfstColors.mapBg,
+                      ],
+                      stops: const [0, 0.8, 1],
                     ),
                   ),
                 ),
               ),
-            ],
-          ),
+            ),
+          ],
         );
       },
     );
   }
 
-  /// 把经纬度换算成当前画布上的偏移（考虑 scale 与对齐焦点）
-  List<Widget> _buildPin(double w, double h, Offset focus, double scale) {
-    final design = MercatorProjection.project(pinLon!, pinLat!);
-    // 基准画布（1080x930）→ 实际画布
-    final baseX = design.dx / kMapDesignWidth * w;
-    final baseY = design.dy / kMapDesignHeight * h;
-
-    // Transform.scale 的 alignment 版：以 align 点为原点缩放
-    final alignX = (focus.dx * 2 - 1).clamp(-1.0, 1.0);
-    final alignY = (focus.dy * 2 - 1).clamp(-1.0, 1.0);
-    final ax = (alignX + 1) / 2 * w;
-    final ay = (alignY + 1) / 2 * h;
-    final x = ax + (baseX - ax) * scale;
-    final y = ay + (baseY - ay) * scale;
-
-    if (x < -60 || x > w + 60 || y < -60 || y > h + 60) return const [];
-
-    return [
-      Positioned(
-        left: x,
-        top: y,
-        child: const FractionalTranslation(
-          translation: Offset(-0.5, -0.5),
-          child: PulsingPin(),
-        ),
+  /// 本机位置：蓝色脉冲点
+  Widget _buildSelfPin(Size size) {
+    final p = MercatorProjection.project(
+      widget.selfLon!,
+      widget.selfLat!,
+      size: size,
+      center: _center,
+      zoom: _zoom,
+    );
+    if (p.dx < -40 || p.dx > size.width + 40 || p.dy < -40 || p.dy > size.height + 40) {
+      return const SizedBox.shrink();
+    }
+    return Positioned(
+      left: p.dx,
+      top: p.dy,
+      child: FractionalTranslation(
+        translation: const Offset(-0.5, -0.5),
+        child: _PulsingDot(color: CfstColors.selfPin),
       ),
-    ];
+    );
+  }
+
+  /// 每个命中地区上方显示 IP 个数标签
+  List<Widget> _buildHitLabels(Size size) {
+    final out = <Widget>[];
+    for (final h in widget.hits) {
+      final p = MercatorProjection.project(
+        h.lon,
+        h.lat,
+        size: size,
+        center: _center,
+        zoom: _zoom,
+      );
+      if (p.dx < 0 || p.dx > size.width || p.dy < 0 || p.dy > size.height) {
+        continue;
+      }
+      out.add(
+        Positioned(
+          left: p.dx,
+          top: p.dy - 26,
+          child: FractionalTranslation(
+            translation: const Offset(-0.5, -0.5),
+            child: _CountBadge(count: h.count, code: h.code),
+          ),
+        ),
+      );
+    }
+    return out;
   }
 }
 
-/// 呼吸脉冲定位点（对应 HTML 的 .pin .ring 动画）
-class PulsingPin extends StatefulWidget {
-  final double size;
-  const PulsingPin({super.key, this.size = 1.0});
+/// 地区上方的数量标签：只显示数字
+class _CountBadge extends StatelessWidget {
+  final int count;
+  final String code;
+  const _CountBadge({required this.count, required this.code});
 
   @override
-  State<PulsingPin> createState() => _PulsingPinState();
+  Widget build(BuildContext context) {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+          decoration: BoxDecoration(
+            color: CfstColors.badgeBg,
+            borderRadius: BorderRadius.circular(9),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: 0.18),
+                blurRadius: 6,
+                offset: const Offset(0, 2),
+              ),
+            ],
+          ),
+          child: Text(
+            '$count',
+            style: const TextStyle(
+              fontSize: 10.5,
+              height: 1.15,
+              fontWeight: FontWeight.w700,
+              color: CfstColors.badgeText,
+              fontFeatures: [FontFeature.tabularFigures()],
+            ),
+          ),
+        ),
+        // 小三角指向地区
+        CustomPaint(
+          size: const Size(8, 4),
+          painter: _ArrowPainter(CfstColors.badgeBg),
+        ),
+      ],
+    );
+  }
 }
 
-class _PulsingPinState extends State<PulsingPin> with SingleTickerProviderStateMixin {
+class _ArrowPainter extends CustomPainter {
+  final Color color;
+  _ArrowPainter(this.color);
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final path = Path()
+      ..moveTo(0, 0)
+      ..lineTo(size.width, 0)
+      ..lineTo(size.width / 2, size.height)
+      ..close();
+    canvas.drawPath(path, Paint()..color = color);
+  }
+
+  @override
+  bool shouldRepaint(covariant _ArrowPainter old) => old.color != color;
+}
+
+/// 呼吸脉冲点
+class _PulsingDot extends StatefulWidget {
+  final Color color;
+  const _PulsingDot({required this.color});
+
+  @override
+  State<_PulsingDot> createState() => _PulsingDotState();
+}
+
+class _PulsingDotState extends State<_PulsingDot>
+    with SingleTickerProviderStateMixin {
   late final AnimationController _c = AnimationController(
     vsync: this,
-    duration: const Duration(milliseconds: 2600),
+    duration: const Duration(milliseconds: 2400),
   )..repeat();
 
   @override
@@ -238,85 +562,51 @@ class _PulsingPinState extends State<PulsingPin> with SingleTickerProviderStateM
 
   @override
   Widget build(BuildContext context) {
-    final s = widget.size;
     return SizedBox(
-      width: 260 * s,
-      height: 260 * s,
+      width: 56,
+      height: 56,
       child: AnimatedBuilder(
         animation: _c,
         builder: (context, _) {
+          final t = _c.value;
           return Stack(
             alignment: Alignment.center,
             children: [
-              // 光晕
-              Container(
-                width: 160 * s,
-                height: 160 * s,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  gradient: RadialGradient(
-                    colors: [
-                      CfstColors.pink.withValues(alpha: 0.55),
-                      const Color(0xFFD66E91).withValues(alpha: 0.34),
-                      const Color(0xFFBE5A82).withValues(alpha: 0.12),
-                      const Color(0xFFBE5A82).withValues(alpha: 0),
-                    ],
-                    stops: const [0, 0.38, 0.62, 0.9],
+              for (final d in [0.0, 0.5])
+                Transform.scale(
+                  scale: 0.5 + ((t + d) % 1.0) * 1.5,
+                  child: Container(
+                    width: 26,
+                    height: 26,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      border: Border.all(
+                        color: widget.color.withValues(
+                          alpha: (0.55 * (1 - ((t + d) % 1.0))).clamp(0.0, 1.0),
+                        ),
+                        width: 1.6,
+                      ),
+                    ),
                   ),
                 ),
-              ),
-              // 两圈扩散波纹
-              _ring(0, s),
-              _ring(0.5, s),
-              // 实心核
               Container(
-                width: 30 * s,
-                height: 30 * s,
+                width: 11,
+                height: 11,
                 decoration: BoxDecoration(
                   shape: BoxShape.circle,
-                  color: Colors.white,
+                  color: widget.color,
+                  border: Border.all(color: Colors.white, width: 2),
                   boxShadow: [
                     BoxShadow(
-                      color: Colors.black.withValues(alpha: 0.35),
-                      blurRadius: 14 * s,
-                      offset: Offset(0, 4 * s),
+                      color: widget.color.withValues(alpha: 0.5),
+                      blurRadius: 8,
                     ),
                   ],
-                ),
-                child: Center(
-                  child: Container(
-                    width: 13 * s,
-                    height: 13 * s,
-                    decoration: const BoxDecoration(
-                      shape: BoxShape.circle,
-                      color: CfstColors.pink,
-                    ),
-                  ),
                 ),
               ),
             ],
           );
         },
-      ),
-    );
-  }
-
-  Widget _ring(double delayFraction, double s) {
-    final t = (_c.value + delayFraction) % 1.0;
-    final scale = 0.55 + t * 1.35;
-    final opacity = (0.65 * (1 - t)).clamp(0.0, 1.0) * (t < 0.7 ? 1.0 : (1 - t) / 0.3).clamp(0.0, 1.0);
-    return Transform.scale(
-      scale: scale,
-      child: Container(
-        width: 64 * s,
-        height: 64 * s,
-        decoration: BoxDecoration(
-          shape: BoxShape.circle,
-          border: Border.all(
-            color: CfstColors.pink.withValues(alpha: opacity),
-            width: 1.6 * s,
-          ),
-        ),
       ),
     );
   }

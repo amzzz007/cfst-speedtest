@@ -7,11 +7,12 @@ import 'features/root_shell.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
+  // 浅色主题：状态栏用深色图标
   SystemChrome.setSystemUIOverlayStyle(const SystemUiOverlayStyle(
     statusBarColor: Colors.transparent,
-    statusBarIconBrightness: Brightness.light,
+    statusBarIconBrightness: Brightness.dark,
     systemNavigationBarColor: CfstColors.surfaceAlt,
-    systemNavigationBarIconBrightness: Brightness.light,
+    systemNavigationBarIconBrightness: Brightness.dark,
   ));
   runApp(const CfstApp());
 }
@@ -40,7 +41,7 @@ class _CfstAppState extends State<CfstApp> {
     return MaterialApp(
       title: 'CFST 测速',
       debugShowCheckedModeBanner: false,
-      theme: CfstTheme.dark(),
+      theme: CfstTheme.light(),
       home: _ready ? RootShell(state: _state) : const _Splash(),
     );
   }

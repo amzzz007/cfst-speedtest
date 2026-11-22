@@ -180,7 +180,7 @@ class _ParamTile extends StatelessWidget {
                 hintText: spec.textDefault.isEmpty ? '留空' : spec.textDefault,
                 hintStyle: const TextStyle(fontSize: 12.5, color: CfstColors.textTertiary),
                 filled: true,
-                fillColor: const Color(0xFF1B1C26),
+                fillColor: CfstColors.fieldBg,
                 contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
                 border: OutlineInputBorder(
                   borderRadius: BorderRadius.circular(10),
@@ -231,7 +231,7 @@ class _ParamTile extends StatelessWidget {
             data: SliderTheme.of(context).copyWith(
               trackHeight: 6,
               activeTrackColor: CfstColors.primary,
-              inactiveTrackColor: const Color(0xFF2F303D),
+              inactiveTrackColor: const Color(0xFFF0E5D9),
               thumbColor: CfstColors.primary,
               overlayColor: CfstColors.primary.withValues(alpha: 0.14),
               thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 8),

@@ -29,8 +29,8 @@ class CfstButton extends StatelessWidget {
     final enabled = onPressed != null;
     final bg = danger
         ? CfstColors.danger
-        : (primary ? CfstColors.primary : const Color(0xFF2B2C3A));
-    final fg = primary || danger ? Colors.white : CfstColors.textPrimary;
+        : (primary ? CfstColors.primary : const Color(0xFFF5EADF));
+    final fg = primary || danger ? CfstColors.textOnPrimary : CfstColors.textPrimary;
 
     return Opacity(
       opacity: enabled ? 1 : 0.45,
@@ -100,7 +100,7 @@ class CfstGhostButton extends StatelessWidget {
           alignment: Alignment.center,
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(CfstRadius.button),
-            border: Border.all(color: const Color(0xFF3A3B4A), width: 1.2),
+            border: Border.all(color: const Color(0x33E8823A), width: 1.2),
           ),
           child: Row(
             mainAxisSize: MainAxisSize.min,
@@ -324,7 +324,7 @@ void showCfstSnack(BuildContext context, String msg, {bool error = false}) {
         style: const TextStyle(fontSize: 12.5, height: 1.45),
       ),
       duration: Duration(seconds: error ? 6 : 2),
-      backgroundColor: error ? const Color(0xFF3A2126) : CfstColors.surfaceAlt,
+      backgroundColor: error ? const Color(0xFFFDECEA) : CfstColors.surfaceAlt,
       margin: const EdgeInsets.all(16),
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
     ),

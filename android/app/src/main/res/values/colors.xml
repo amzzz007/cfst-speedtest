@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="cfst_bg">#0B0B10</color>
-    <color name="cfst_surface">#13141B</color>
+    <!-- 浅色主题：米白底 + 浅橙 -->
+    <color name="cfst_bg">#FDF8F3</color>
+    <color name="cfst_surface">#FFFFFF</color>
 </resources>

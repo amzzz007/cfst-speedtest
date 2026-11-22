@@ -74,7 +74,7 @@ class _ResultsPageState extends State<ResultsPage> {
                 padding: EdgeInsets.symmetric(horizontal: 16),
                 child: LinearProgressIndicator(
                   minHeight: 2,
-                  backgroundColor: Color(0xFF23242F),
+                  backgroundColor: const Color(0xFFF0E5D9),
                   valueColor: AlwaysStoppedAnimation(CfstColors.primary),
                 ),
               ),

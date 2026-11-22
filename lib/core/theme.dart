@@ -1,55 +1,73 @@
 import 'package:flutter/material.dart';
 
-/// CFST Flutter 版配色 —— 对应改版设计稿（暖紫渐变头部 + 深色仪表盘）
+/// CFST Flutter 版配色 —— 浅色 + 浅橙色主题
 class CfstColors {
   CfstColors._();
 
-  // 背景层次
-  static const bg = Color(0xFF0B0B10);
-  static const surface = Color(0xFF13141B);
-  static const surfaceAlt = Color(0xFF1D1E29);
-  static const card = Color(0xFF242531);
-  static const cardTop = Color(0xFF2B2C3A);
+  // ===== 背景层次（浅色）=====
+  static const bg = Color(0xFFFDF8F3); // 页面底色（米白带暖调）
+  static const surface = Color(0xFFFFFFFF); // 卡片面
+  static const surfaceAlt = Color(0xFFFBF3EA); // 次级面（导航栏等）
+  static const card = Color(0xFFFFFFFF); // 卡片
+  static const cardTop = Color(0xFFFFFBF7); // 卡片渐变顶部
+  static const fieldBg = Color(0xFFF7EEE4); // 输入框底色
 
-  // 品牌紫
-  static const primary = Color(0xFF8363FF);
-  static const primaryDeep = Color(0xFF6B4CF2);
-  static const primarySoft = Color(0xFF9A8CFF);
-  static const navActive = Color(0xFF5C4BD9);
+  // ===== 品牌橙 =====
+  static const primary = Color(0xFFF59B4B); // 主色（浅橙）
+  static const primaryDeep = Color(0xFFE8823A); // 按下/强调
+  static const primarySoft = Color(0xFFE07B39); // 文字强调（深一点保证对比度）
+  static const primaryTint = Color(0xFFFFF1E3); // 浅橙底
+  static const navActive = Color(0xFFF59B4B); // 导航选中
 
-  // 头部暖紫
-  static const headerTop = Color(0xFF8A6276);
-  static const headerMid = Color(0xFF574356);
-  static const headerBottom = Color(0xFF302B3A);
+  // ===== 头部渐变（浅橙）=====
+  static const headerTop = Color(0xFFFFD9B5);
+  static const headerMid = Color(0xFFFFE8D2);
+  static const headerBottom = Color(0xFFFDF8F3);
 
-  // 强调色
-  static const mint = Color(0xFF2DE2AD);
-  static const pink = Color(0xFFE88AA3);
-  static const warning = Color(0xFFFFB020);
-  static const danger = Color(0xFFFF5D6C);
+  // ===== 语义色 =====
+  static const mint = Color(0xFF2BA98A); // 速度/成功
+  static const warning = Color(0xFFE89B2E);
+  static const danger = Color(0xFFD9534F);
+  static const info = Color(0xFF4A90D9);
 
-  // 文本
-  static const textPrimary = Color(0xFFF4F4F8);
-  static const textSecondary = Color(0xFFB9BAC8);
-  static const textTertiary = Color(0xFF8D8FA3);
-  static const divider = Color(0x14FFFFFF);
+  // ===== 文本 =====
+  static const textPrimary = Color(0xFF2E2A26); // 主文字（暖黑）
+  static const textSecondary = Color(0xFF6B6259); // 次要文字
+  static const textTertiary = Color(0xFF9A9086); // 弱文字
+  static const textOnPrimary = Color(0xFFFFFFFF); // 橙底上的文字
+  static const divider = Color(0x14000000);
 
-  // 地图
-  static const landFill = Color(0xFF55556B);
-  static const landStroke = Color(0xFF6C6D86);
+  // ===== 地图（浅色）=====
+  static const mapBg = Color(0xFFFDF8F3); // 海洋底色
+  static const landFill = Color(0xFFF0E4D6); // 陆地填充（暖米色）
+  static const landStroke = Color(0xFFDCCBB8); // 陆地描边
+
+  // ===== 地区热度（浅橙 → 深橙）=====
+  static const regionLight = Color(0xFFFFC98F); // IP 少
+  static const regionDeep = Color(0xFFE2701F); // IP 多
+  static const selfPin = Color(0xFF4A90D9); // 本机位置（蓝，便于区分）
+
+  // ===== 数量标签 =====
+  static const badgeBg = Color(0xFFE8823A);
+  static const badgeText = Color(0xFFFFFFFF);
+
+  // ===== 卡片阴影 =====
+  static const shadow = Color(0x0F8A6A4A);
 }
 
 class CfstTheme {
   CfstTheme._();
 
-  static ThemeData dark() {
-    final base = ThemeData.dark(useMaterial3: true);
+  static ThemeData light() {
+    final base = ThemeData.light(useMaterial3: true);
     return base.copyWith(
       scaffoldBackgroundColor: CfstColors.bg,
       colorScheme: base.colorScheme.copyWith(
         primary: CfstColors.primary,
+        onPrimary: CfstColors.textOnPrimary,
         secondary: CfstColors.primarySoft,
         surface: CfstColors.surface,
+        onSurface: CfstColors.textPrimary,
         error: CfstColors.danger,
       ),
       textTheme: base.textTheme.apply(
@@ -61,10 +79,41 @@ class CfstTheme {
         thickness: 1,
         space: 1,
       ),
+      sliderTheme: SliderThemeData(
+        trackHeight: 6,
+        activeTrackColor: CfstColors.primary,
+        inactiveTrackColor: const Color(0xFFF0E5D9),
+        thumbColor: CfstColors.primary,
+        overlayColor: CfstColors.primary.withValues(alpha: 0.14),
+        thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 8),
+        overlayShape: const RoundSliderOverlayShape(overlayRadius: 16),
+      ),
+      switchTheme: SwitchThemeData(
+        thumbColor: WidgetStateProperty.resolveWith(
+          (s) => s.contains(WidgetState.selected)
+              ? Colors.white
+              : CfstColors.textTertiary,
+        ),
+        trackColor: WidgetStateProperty.resolveWith(
+          (s) => s.contains(WidgetState.selected)
+              ? CfstColors.primary
+              : const Color(0xFFE8DCCE),
+        ),
+        trackOutlineColor: WidgetStateProperty.all(Colors.transparent),
+      ),
       snackBarTheme: const SnackBarThemeData(
         backgroundColor: CfstColors.surfaceAlt,
         contentTextStyle: TextStyle(color: CfstColors.textPrimary),
         behavior: SnackBarBehavior.floating,
+      ),
+      dialogTheme: const DialogThemeData(
+        backgroundColor: CfstColors.surface,
+      ),
+      appBarTheme: const AppBarTheme(
+        backgroundColor: CfstColors.bg,
+        foregroundColor: CfstColors.textPrimary,
+        elevation: 0,
+        centerTitle: false,
       ),
     );
   }
@@ -73,15 +122,15 @@ class CfstTheme {
 /// 统一圆角 / 间距 token
 class CfstRadius {
   CfstRadius._();
-  static const double card = 22;
-  static const double chip = 14;
-  static const double button = 16;
-  static const double navActive = 18;
+  static const double card = 20;
+  static const double chip = 12;
+  static const double button = 14;
+  static const double navActive = 14;
 }
 
 class CfstGap {
   CfstGap._();
-  static const double page = 20;
-  static const double section = 18;
-  static const double card = 14;
+  static const double page = 18;
+  static const double section = 16;
+  static const double card = 12;
 }

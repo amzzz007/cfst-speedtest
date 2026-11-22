@@ -89,7 +89,7 @@ class _RingPainter extends CustomPainter {
       ..style = PaintingStyle.stroke
       ..strokeWidth = strokeW
       ..strokeCap = StrokeCap.round
-      ..color = const Color(0xFF2A2B37);
+      ..color = const Color(0xFFF0E5D9);
     canvas.drawCircle(center, radius, track);
 
     if (ratio <= 0) return;
@@ -104,7 +104,7 @@ class _RingPainter extends CustomPainter {
       ..strokeCap = StrokeCap.round
       ..shader = ui.Gradient.sweep(
         center,
-        const [CfstColors.primary, CfstColors.primarySoft, CfstColors.primary],
+        const [CfstColors.primary, CfstColors.regionDeep, CfstColors.primary],
         const [0.0, 0.5, 1.0],
         TileMode.clamp,
         0,
@@ -122,7 +122,7 @@ class _RingPainter extends CustomPainter {
     canvas.drawCircle(
       end,
       strokeW * 0.55,
-      Paint()..color = CfstColors.primarySoft,
+      Paint()..color = CfstColors.primaryDeep,
     );
   }
 
@@ -148,7 +148,7 @@ class MiniRing extends StatelessWidget {
           CircularProgressIndicator(
             value: ratio.clamp(0.0, 1.0),
             strokeWidth: 3,
-            backgroundColor: const Color(0xFF2A2B37),
+            backgroundColor: const Color(0xFFF0E5D9),
             valueColor: const AlwaysStoppedAnimation(CfstColors.primary),
           ),
           Text(
