@@ -8,6 +8,7 @@ import 'colo_regions.dart';
 import 'engine.dart';
 import 'ip_probe.dart';
 import 'models.dart';
+import 'net_diag.dart';
 import '../widgets/world_map.dart';
 import 'params.dart';
 
@@ -131,6 +132,12 @@ class AppState extends ChangeNotifier {
         ..clear()
         ..addAll(r);
       notifyListeners();
+      // 只有在「跑完但没结果」时才做网络自检；
+      // 用户主动停止导致的空结果不应误报成网络问题
+      final finishedNaturally = progress.phase == RunPhase.done;
+      if (r.isEmpty && finishedNaturally && !_userStopped) {
+        unawaited(runNetDiag());
+      }
     };
   }
 
@@ -231,6 +238,7 @@ class AppState extends ChangeNotifier {
   Future<void> startTest() async {
     if (isRunning) return;
     results.clear();
+    _userStopped = false; // 新一轮测速，复位停止标记
     testStarted = true; // 地图切到全球总览
     progress = const RunProgress(phase: RunPhase.preparing, message: '准备中…');
     notifyListeners();
@@ -250,7 +258,11 @@ class AppState extends ChangeNotifier {
     }
   }
 
+  /// 用户是否主动停止过（用于区分"跑完没结果"和"中途停止"）
+  bool _userStopped = false;
+
   Future<void> stopTest() async {
+    _userStopped = true;
     await engine.stop();
   }
 
@@ -267,6 +279,29 @@ class AppState extends ChangeNotifier {
   String? lastCopied;
   /// 最近一次错误（供界面提示）
   String? lastError;
+
+  /// 最近一次网络自检报告（0 结果时自动生成）
+  String? netDiagReport;
+  bool netDiagRunning = false;
+
+  /// 跑一次网络连通性自检
+  Future<void> runNetDiag() async {
+    if (netDiagRunning) return;
+    netDiagRunning = true;
+    notifyListeners();
+    try {
+      final results = await NetDiag.probeCloudflare();
+      netDiagReport = NetDiag.report(results);
+      for (final r in results) {
+        _addLog('网络自检 $r');
+      }
+    } catch (e) {
+      netDiagReport = '网络自检失败：$e';
+    } finally {
+      netDiagRunning = false;
+      notifyListeners();
+    }
+  }
 
   /// 测速是否已开始过（用于切换地图为「全球总览」）
   bool testStarted = false;

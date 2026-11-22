@@ -36,12 +36,9 @@ class CfstEngine {
   /// 回调：结果更新（下载阶段结束后给出最终列表）
   void Function(List<SpeedResult> results)? onResults;
 
-  Map<String, dynamic>? _activeParams;
   Timer? _ticker;
   DateTime? _startAt;
   RunProgress _progress = const RunProgress();
-  /// 当前的过滤条件摘要（用于 0 结果时的诊断提示）
-  String get _filterHint => _activeParams?['tl']?.toString() ?? '?';
 
   /// 解析并准备引擎可执行文件路径
   ///
@@ -214,9 +211,16 @@ class CfstEngine {
     return f;
   }
 
-  /// 启动测速
+  /// 启动测速（gui-engine 协议）
   ///
-  /// [params] 参数；[ipText] 用户粘贴的 IP 列表（空则使用内置 CF 段）
+  /// 旧版 Java 客户端用的是专门为 GUI 设计的子命令：
+  ///     libcfst.so gui-engine run <配置文件路径>
+  /// 它输出结构化 JSON 事件（start / progress / result / done / error），
+  /// 并通过配置文件里的 stop_file 字段实现优雅停止——
+  /// 写入该文件后引擎会结算已测结果并输出 result 事件。
+  ///
+  /// 相比原来的「裸命令行 + 解析彩色 stdout + 读 CSV」，
+  /// 这套协议更可靠：不依赖文本格式、停止不丢结果、字段类型明确。
   Future<void> start({
     required CfstParams params,
     required String ipText,
@@ -224,56 +228,64 @@ class CfstEngine {
     required String builtinIpv6,
   }) async {
     if (isRunning) throw EngineException('已有测速在运行');
-    // 复位上一次遗留的运行态，否则第二次测速会被误判为"用户已停止"
+
+    // 复位上一轮遗留状态
     _stopRequested = false;
-    _forceSettleTimer?.cancel();
-    _forceSettleTimer = null;
-    _activeParams = params.toJson();
+    _log.clear();
+    _resultsBuf.clear();
 
     final bin = await resolveBinary();
     final dir = await _ensureWorkDir();
-    _log.clear();
 
     // 准备 IP 文件
     final wantV6 = params['ipv6'] == true;
     final baseText = ipText.trim().isNotEmpty
         ? ipText
         : (wantV6 ? builtinIpv6 : builtinIpv4);
-
-    // 多端口：cfst 的 -tp 只有一个全局值，多选端口通过给每条 IP 带上端口实现
-    // （引擎支持「网段:端口」与「IP:端口」写法，结果为该条目独占的端口）
+    // 注意：多端口由 gui-engine 的配置字段 ports 原生处理
+    //（引擎会对每条 IP 在每个端口各测一遍），
+    // 这里不能手工给 IP 追加端口，否则会重复展开。
     final ports = params.selectedPorts;
-    var text = baseText;
     if (ports.length > 1) {
-      text = _expandPorts(baseText, ports);
-      _appendLog('多端口模式：${ports.join(", ")}（每个端口各测一遍）');
+      _appendLog('多端口模式：${ports.join(", ")}（由引擎逐端口测速）');
+    }
+    final ipFile = File('${dir.path}/ip_selected.txt');
+    await ipFile.writeAsString(baseText);
+
+    // 停止哨兵文件：引擎会轮询它，存在即优雅收尾
+    final stopFile = File('${dir.path}/STOP');
+    if (await stopFile.exists()) await stopFile.delete();
+
+    // 生成配置
+    final cfg = _buildGuiConfig(params, ipFile.path, stopFile.path, dir.path);
+    final cfgFile = File('${dir.path}/cfg.json');
+    await cfgFile.writeAsString(jsonEncode(cfg));
+
+    // 清除代理环境变量：手机代理 App 注入的 ALL_PROXY 会让测速全部失败
+    final baseEnv = Map<String, String>.from(Platform.environment);
+    final cleared = <String>[];
+    baseEnv.forEach((k, v) {
+      final low = k.toLowerCase();
+      if (low.contains('proxy')) {
+        cleared.add(k);
+      }
+    });
+    for (final k in cleared) {
+      baseEnv.remove(k);
+    }
+    if (cleared.isNotEmpty) {
+      _appendLog('已清除代理环境变量：${cleared.join(", ")}');
     }
 
-    final ipFile = File('${dir.path}/ip_selected.txt');
-    await ipFile.writeAsString(text);
-
-    final csvPath = '${dir.path}/result.csv';
-    final csvFile = File(csvPath);
-    if (await csvFile.exists()) await csvFile.delete();
-
-    final args = <String>[
-      '-f', ipFile.path,
-      ...params.toArgs(),
-      '-o', csvPath,
-    ];
-
-    // 只关颜色输出，便于逐行解析。
-    // 注意：实测显式设置 GOMAXPROCS 反而会让可用数骤降
-    //（=1 时仅 6 条，=2 及以上直接 0 条），不设置时最稳（20 条）。
-    // 因此这里刻意清空该变量，让 Go 运行时自行决定。
     final env = <String, String>{
-      ...Platform.environment,
+      ...baseEnv,
       'NO_COLOR': '1',
       'TERM': 'dumb',
-      'GOMAXPROCS': '',
+      // 旧版 Java 客户端就是这样设的：min(CPU核数, 8)
+      'GOMAXPROCS': '${_goMaxProcs()}',
     };
 
-    _appendLog('▶ $bin ${args.join(' ')}');
+    _appendLog('▶ $bin gui-engine run ${cfgFile.path}');
     _startAt = DateTime.now();
     _progress = const RunProgress(phase: RunPhase.preparing, message: '启动引擎…');
     _emit();
@@ -282,15 +294,13 @@ class CfstEngine {
     try {
       proc = await Process.start(
         bin,
-        args,
+        ['gui-engine', 'run', cfgFile.path],
         workingDirectory: dir.path,
         environment: env,
         includeParentEnvironment: true,
       );
     } on ProcessException catch (e) {
-      // ProcessException 的 toString 会附带完整命令行（含超长 -durl），
-      // 界面放不下；这里只保留错误码与可执行路径，完整命令已写入运行日志。
-      _appendLog('引擎执行失败：${e.message} (exit=${e.errorCode}) path=$bin');
+      _appendLog('引擎执行失败：${e.message} (exit=${e.errorCode})');
       final hint = e.message.contains('Permission denied')
           ? '无权执行该文件（Android 10+ 只允许从 nativeLibraryDir 执行）'
           : e.message;
@@ -300,19 +310,17 @@ class CfstEngine {
     }
     _proc = proc;
 
-    // 引擎每次启动都会因为 .first_run 打印声明，删掉以保持输出干净
+    // 首次运行的声明文件，删掉保持输出干净
     try {
       final fr = File('${dir.path}/.first_run');
       if (await fr.exists()) await fr.delete();
     } catch (_) {}
 
-    // 合并 stdout/stderr 按行处理
-    final completer = Completer<int>();
     void pump(Stream<List<int>> s) {
       s
           .transform(const Utf8Decoder(allowMalformed: true))
           .transform(const LineSplitter())
-          .listen(_handleLine, onError: (Object e) {
+          .listen(_handleGuiLine, onError: (Object e) {
         _appendLog('! 流错误：$e');
       });
     }
@@ -320,13 +328,11 @@ class CfstEngine {
     pump(proc.stdout);
     pump(proc.stderr);
 
-    // 每 100ms 刷新一次「用时」，与进度环的补间配合，读数连续跳动。
-    // 进度环本身用 TweenAnimationBuilder 平滑，这里只负责时间文本。
-    _ticker = Timer.periodic(const Duration(milliseconds: 100), (_) {
+    // 用时刷新：每秒一次即可（progress 事件本身已带 elapsed）
+    _ticker = Timer.periodic(const Duration(milliseconds: 500), (_) {
       final start = _startAt;
       if (start == null) return;
       final elapsed = DateTime.now().difference(start);
-      // 秒数没变就不重建，避免无谓的整页刷新
       if (elapsed.inSeconds == _progress.elapsed.inSeconds) return;
       _progress = _progress.copyWith(elapsed: elapsed);
       _emit();
@@ -339,239 +345,48 @@ class CfstEngine {
       _appendLog('■ 引擎退出码 $code');
       final endElapsed =
           _startAt != null ? DateTime.now().difference(_startAt!) : _progress.elapsed;
-      _startAt = null; // 清空基准，避免下一轮测速沿用上一轮的时间
-      _progress = _progress.copyWith(elapsed: endElapsed);
+      _startAt = null;
 
-      // CSV 是权威结果
-      final results = await _readCsv(csvPath);
-      if (results.isNotEmpty) {
+      if (_resultsBuf.isNotEmpty) {
+        onResults?.call(List<SpeedResult>.from(_resultsBuf));
         _progress = _progress.copyWith(
-          phase: code == 0 ? RunPhase.done : RunPhase.stopped,
-          done: _progress.total > 0 ? _progress.total : _progress.done,
-          currentSpeed: results.first.speedMBs,
+          phase: _stopRequested ? RunPhase.stopped : RunPhase.done,
+          elapsed: endElapsed,
         );
-        onResults?.call(results);
       } else if (_stopRequested) {
-        // 用户主动停止：不是异常，保持 stopped 阶段和已有提示
-        _progress = _progress.copyWith(phase: RunPhase.stopped);
-      } else {
-        String msg;
-        if (code != 0) {
-          msg = '引擎退出码 $code，未产出结果';
-        } else if (_progress.usable == 0) {
-          // 引擎跑完但一个可用 IP 都没有：最常见是延迟/丢包过滤太严
-          msg = '测速完成，但没有可用 IP。\n'
-              '常见原因：① 延迟上限 [-tl] 太严（当前 ${_filterHint}）'
-              '② 网络走了代理会全部失败 ③ 运营商限制。\n'
-              '建议：把「平均延迟上限」调到 9999 再测一次，看真实延迟分布。';
-        } else {
-          msg = '测速完成，但结果被过滤掉了（可用 ${_progress.usable} 个）';
-        }
         _progress = _progress.copyWith(
-          phase: code == 0 ? RunPhase.done : RunPhase.error,
-          message: msg,
+          phase: RunPhase.stopped,
+          elapsed: endElapsed,
+          message: '已停止，未测到可用 IP。',
+        );
+      } else if (_gotDoneEvent) {
+        _progress = _progress.copyWith(
+          phase: RunPhase.done,
+          elapsed: endElapsed,
+          message: '测速完成，但没有可用 IP。\n'
+              '常见原因：① 延迟上限太严 ② 走了代理/VPN ③ 运营商限制。\n'
+              '可在「设置 → 网络自检」确认本机到 Cloudflare 的连通性。',
+        );
+      } else {
+        _progress = _progress.copyWith(
+          phase: RunPhase.error,
+          elapsed: endElapsed,
+          message: '引擎退出码 $code，未产出结果',
         );
       }
       _emit();
-      completer.complete(code);
     });
-
-    // 不阻塞 UI
-    unawaited(completer.future);
   }
 
-  /// 为每个 IP / 网段条目追加端口，实现「一个 IP 在多个端口各测一次」
-  ///
-  /// 输入行格式可能是：`IP`、`IP:port`、`CIDR`、`CIDR:port`、`[v6]:port`、`CIDR=n`
-  /// 已带端口的条目保持原样（尊重用户显式指定），其余按端口列表展开。
-  String _expandPorts(String text, List<int> ports) {
-    final out = <String>[];
-    for (final rawLine in text.split(RegExp(r'\r?\n'))) {
-      final line = rawLine.trim();
-      if (line.isEmpty) continue;
-      if (line.startsWith('#') || line.startsWith('//')) {
-        out.add(line);
-        continue;
-      }
-      // 去掉行尾注释
-      var host = line;
-      final hashIdx = host.indexOf('#');
-      if (hashIdx > 0) host = host.substring(0, hashIdx).trim();
-      if (host.isEmpty) continue;
+  /// 运行期的结果缓冲（收到 result 事件时填充）
+  final List<SpeedResult> _resultsBuf = [];
+  bool _gotDoneEvent = false;
 
-      // 「网段=数量」写法（如 172.64.0.0/24=100）要保留 =N 后缀在末尾，
-      // 端口必须插在 =N 之前，否则引擎会把 "100:443" 当成数量而报错
-      final eq = host.lastIndexOf('=');
-      if (eq > 0) {
-        final base = host.substring(0, eq);
-        final count = host.substring(eq + 1);
-        if (_hasExplicitPort(base)) {
-          out.add(host);
-        } else {
-          for (final p in ports) {
-            out.add('$base:$p=$count');
-          }
-        }
-        continue;
-      }
-
-      if (_hasExplicitPort(host)) {
-        out.add(host);
-        continue;
-      }
-      for (final p in ports) {
-        out.add('$host:$p');
-      }
-    }
-    return out.join('\n');
-  }
-
-  /// 判断条目是否已自带端口
-  bool _hasExplicitPort(String host) {
-    if (host.startsWith('[')) {
-      // [v6]:port
-      final close = host.indexOf(']');
-      return close > 0 && host.length > close + 1 && host[close + 1] == ':';
-    }
-    final colonCount = ':'.allMatches(host).length;
-    if (colonCount == 1) {
-      final idx = host.indexOf(':');
-      return int.tryParse(host.substring(idx + 1)) != null;
-    }
-    // 纯 IPv6（多个冒号）不带端口
-    return false;
-  }
-
-  /// 停止测速
+  /// 用户是否请求停止（影响最终的阶段判定）
   bool _stopRequested = false;
-  Timer? _forceSettleTimer;
 
-  Future<void> stop() async {
-    final p = _proc;
-    if (p == null) return;
-
-    // 引擎（Go 版 cfst）不订阅任何信号，收到 SIGINT/SIGTERM 会直接终止，
-    // 不会执行 ExportCsv，因此本次测速结果无法保留。
-    // 这是引擎自身的限制，App 侧如实告知，而不是把退出码当成"异常"。
-    _stopRequested = true;
-    _appendLog('⏹ 用户停止测速（引擎不响应信号，本次结果不保留）');
-    _progress = _progress.copyWith(
-      phase: RunPhase.stopped,
-      message: '已停止。说明：测速引擎只在全部跑完后才写结果文件，'
-          '中途停止无法保留已测数据；如需保留请让它跑完，'
-          '或用「可用数量提前结束 -tn」让它提前完成。',
-    );
-    _emit();
-    try {
-      p.kill(ProcessSignal.sigterm);
-    } catch (_) {}
-  }
-
-
-  /// 极简 CSV 拆分（引擎输出不含引号包裹字段）
-  /// 读取引擎写出的 result.csv（这是唯一可信的结果来源）
-  Future<List<SpeedResult>> _readCsv(String path) async {
-    try {
-      final f = File(path);
-      if (!await f.exists()) return [];
-      var text = await f.readAsString();
-      if (text.startsWith('\uFEFF')) text = text.substring(1);
-      final lines = text
-          .split(RegExp(r'\r?\n'))
-          .where((l) => l.trim().isNotEmpty)
-          .toList();
-      if (lines.length < 2) return [];
-      final out = <SpeedResult>[];
-      for (var i = 1; i < lines.length; i++) {
-        final r = SpeedResult.fromCsvCells(_splitCsvLine(lines[i]));
-        if (r != null) out.add(r);
-      }
-      return out;
-    } catch (e) {
-      _appendLog('! 读取结果文件失败：$e');
-      return [];
-    }
-  }
-
-  List<String> _splitCsvLine(String line) => line.split(',');
-
-  // ===== stdout 解析 =====
-  //
-  // 已知输出（NO_COLOR 模式）：
-  //   开始延迟测速（模式：TCP, 端口：443, 范围：0 ~ 9999 ms, 丢包：1.00）
-  //   12/1200 [ 1%] 可用: 3
-  //   开始下载测速（下限：0.00 MB/s, 所需：10, 队列：10）
-  //   3|0 12.34 MB/s
-  //   完整测速结果已写入 ...
-  void _handleLine(String raw) {
-    final line = raw.trim();
-    if (line.isEmpty) return;
-    if (line.startsWith('WARNING: linker')) return;
-    _appendLog(line);
-
-    if (line.contains('开始延迟测速')) {
-      _updatePhase(RunPhase.latency, message: '延迟测速中…');
-      final total = _extractTotalFromBanner(line);
-      if (total > 0) {
-        _progress = _progress.copyWith(total: total);
-      }
-      return;
-    }
-
-    if (line.contains('开始下载测速')) {
-      _updatePhase(RunPhase.download, message: '下载测速中…');
-      _progress = _progress.copyWith(done: 0);
-      return;
-    }
-
-    // 延迟进度：  done/total [pct%] 可用: n
-    final latency = RegExp(r'(\d+)/(\d+)\s*\[[^\]]*\]\s*(?:可用[:：]\s*(\d+))?').firstMatch(line);
-    if (latency != null && _progress.phase == RunPhase.latency) {
-      _progress = _progress.copyWith(
-        done: int.parse(latency.group(1)!),
-        total: int.parse(latency.group(2)!),
-        usable: latency.group(3) != null
-            ? int.parse(latency.group(3)!)
-            : _progress.usable,
-      );
-      _emit();
-      return;
-    }
-
-    // 下载进度： success|fail 12.34 MB/s
-    final dl = RegExp(r'(\d+)\|(\d+)\s+([\d.]+)\s*MB/s').firstMatch(line);
-    if (dl != null && _progress.phase == RunPhase.download) {
-      final speed = double.tryParse(dl.group(3)!) ?? 0;
-      _progress = _progress.copyWith(
-        done: _progress.done + 1,
-        currentSpeed: speed,
-      );
-      _emit();
-      return;
-    }
-
-    if (line.contains('完整测速结果已写入')) {
-      _updatePhase(RunPhase.done, message: '测速完成');
-      return;
-    }
-
-    // 引擎的显式错误
-    if (line.contains('[错误]') || line.contains('Error:') || line.contains('错误')) {
-      _progress = _progress.copyWith(message: line);
-      _emit();
-    }
-  }
-
-  int _extractTotalFromBanner(String line) {
-    // banner 不含总数；总数在首条进度里给出，这里返回 0
-    return 0;
-  }
-
-  /// 推进阶段。
-  ///
-  /// 只允许在「本次运行内部」向前推进（preparing → latency → download → done），
-  /// 不能拿枚举序号直接比较：done/stopped/error 排在后面，
-  /// 若用序号判断，下一轮测速的 preparing 会被 done 挡住，界面卡在"完成"不动。
+  /// 阶段推进顺序表：不能直接用枚举序号比较，
+  /// 否则 done(4) 会挡住下一轮测速的 preparing(1)，界面卡在"完成"不动。
   static const _forwardOrder = <RunPhase, int>{
     RunPhase.idle: 0,
     RunPhase.preparing: 1,
@@ -583,14 +398,200 @@ class CfstEngine {
   };
 
   void _updatePhase(RunPhase p, {String? message}) {
-    final cur = _progress.phase;
-    final curRank = _forwardOrder[cur] ?? 0;
+    final curRank = _forwardOrder[_progress.phase] ?? 0;
     final newRank = _forwardOrder[p] ?? 0;
-    // 同一次运行里允许向前推进；新一轮运行（preparing）永远允许
+    // 新一轮运行的 preparing 永远允许进入
     if (p != RunPhase.preparing && newRank < curRank) return;
     _progress = _progress.copyWith(phase: p, message: message, done: 0);
     _emit();
   }
+
+  /// 与旧版 Java 客户端一致：GOMAXPROCS = min(CPU 核数, 8)
+  int _goMaxProcs() {
+    final n = Platform.numberOfProcessors;
+    return n > 8 ? 8 : (n < 1 ? 1 : n);
+  }
+
+  /// 构造 gui-engine 的 JSON 配置
+  Map<String, dynamic> _buildGuiConfig(
+    CfstParams p,
+    String ipFile,
+    String stopFile,
+    String workDir,
+  ) {
+    final ports = p.selectedPorts;
+    final onlyDelay = p['dd'] == true;
+    final csvPath = '$workDir/gui_result.csv';
+    return {
+      'ip_spec': '',
+      'ip_file': ipFile,
+      'ipv6': p['ipv6'] == true,
+      'port': ports.isEmpty ? 443 : ports.first,
+      'ports': ports,
+      'routines': p['n'],
+      'ping_times': p['t'],
+      'target_num': p['tn'],
+      'test_count': p['dn'],
+      'download_time': p['dt'],
+      'httping': p.isHttping,
+      'httping_code': p['httpingCode'],
+      'cfcolo': p.selectedRegions.join(','),
+      'max_delay': p['tl'],
+      'min_delay': p['tll'],
+      'max_loss': (p['tlr'] as double),
+      'min_speed': (p['sl'] as double),
+      'no_down_test': onlyDelay,
+      'get_colo': p['getcolo'] == true,
+      'test_all': p['allip'] == true,
+      'total_num': p['qn'],
+      'ping_interval': p['pi'],
+      'bind_intf': (p['intf'] as String).trim(),
+      'timeout': p['timeout'],
+      'url': (p['url'] as String).trim(),
+      'durl': (p['durl'] as String).trim(),
+      'print_num': p['p'],
+      'show_port': p['sp'] == true,
+      'zscore': p['zs'] == true,
+      'debug': p['debug'] == true,
+      'output': csvPath,
+      'stop_file': stopFile,
+      'log_path': '$workDir/gui_run.log',
+    };
+  }
+
+  /// 解析 gui-engine 输出的单行（JSON 事件或普通文本日志）
+  void _handleGuiLine(String raw) {
+    final line = raw.trim();
+    if (line.isEmpty) return;
+    if (line.startsWith('WARNING: linker')) return;
+
+    if (line.startsWith('{')) {
+      try {
+        final m = jsonDecode(line);
+        if (m is Map<String, dynamic>) {
+          _handleEvent(m);
+          return;
+        }
+      } catch (_) {
+        // 不是合法 JSON，当普通日志处理
+      }
+    }
+    // 引擎也会输出一些人类可读文本（表格、提示），只记录不解析
+    _appendLog(line);
+  }
+
+  void _handleEvent(Map<String, dynamic> e) {
+    final type = (e['type'] ?? '').toString();
+    switch (type) {
+      case 'start':
+        final meta = e['meta'];
+        if (meta is Map && meta['version'] != null) {
+          _engineVersionLine = meta['version'].toString();
+        }
+        _updatePhase(RunPhase.latency, message: '延迟测速中…');
+        break;
+
+      case 'progress':
+        final phase = (e['phase'] ?? '').toString();
+        final done = (e['done'] as num?)?.toInt() ?? 0;
+        final total = (e['total'] as num?)?.toInt() ?? 0;
+        final usable = (e['usable'] as num?)?.toInt() ?? _progress.usable;
+        final elapsedSec = (e['elapsed'] as num?)?.toDouble() ?? 0;
+        final dlPhase = phase == 'download';
+        if (dlPhase && _progress.phase != RunPhase.download) {
+          _progress = _progress.copyWith(phase: RunPhase.download, done: 0);
+        }
+        _progress = _progress.copyWith(
+          done: done,
+          total: total,
+          usable: usable,
+          elapsed: Duration(milliseconds: (elapsedSec * 1000).round()),
+        );
+        _emit();
+        break;
+
+      case 'result':
+        final list = e['result'];
+        if (list is List) {
+          _resultsBuf
+            ..clear()
+            ..addAll(list.whereType<Map>().map(_resultFromJson).whereType<SpeedResult>());
+        }
+        break;
+
+      case 'stopping':
+        // 引擎收到 STOP 哨兵，正在结算已测结果
+        _progress = _progress.copyWith(
+          phase: RunPhase.stopped,
+          message: '正在结算已测结果…',
+        );
+        _emit();
+        break;
+
+      case 'done':
+        _gotDoneEvent = true;
+        _updatePhase(
+          RunPhase.done,
+          message: _stopRequested ? '已停止，结果已保留' : '测速完成',
+        );
+        break;
+
+      case 'error':
+        final msg = (e['text'] ?? '引擎错误').toString();
+        _appendLog('! 引擎错误：$msg');
+        _progress = _progress.copyWith(message: msg);
+        _emit();
+        break;
+
+      default:
+        _appendLog(jsonEncode(e));
+    }
+  }
+
+  SpeedResult? _resultFromJson(Map m) {
+    final ip = (m['ip'] ?? '').toString();
+    if (ip.isEmpty) return null;
+    return SpeedResult(
+      ip: ip,
+      port: (m['port'] as num?)?.toInt() ?? 0,
+      sended: (m['sended'] as num?)?.toInt() ?? 0,
+      received: (m['received'] as num?)?.toInt() ?? 0,
+      lossRate: (m['loss'] as num?)?.toDouble() ?? 0,
+      delayMs: (m['delay_ms'] as num?)?.toDouble() ?? 0,
+      speedMBs: (m['speed_mbs'] as num?)?.toDouble() ?? 0,
+      colo: (m['colo'] ?? 'N/A').toString(),
+    );
+  }
+
+  Future<void> stop() async {
+    final p = _proc;
+    if (p == null) return;
+    _stopRequested = true;
+    _progress = _progress.copyWith(
+      phase: RunPhase.stopped,
+      message: '正在停止，等待引擎结算已测结果…',
+    );
+    _emit();
+
+    // 写停止哨兵文件，引擎轮询到后会走「结算并输出 result」的优雅路径
+    try {
+      final dir = await _ensureWorkDir();
+      await File('${dir.path}/STOP').writeAsString('stop');
+      _appendLog('⏹ 已写入 STOP，等待引擎结算');
+    } catch (e) {
+      _appendLog('! 写 STOP 失败：$e');
+    }
+
+    // 兜底：8 秒内没退出才强杀（正常情况引擎会很快结算）
+    Timer(const Duration(seconds: 8), () {
+      if (_proc == null) return;
+      _appendLog('⚠ 引擎未在 8s 内收尾，强制结束');
+      try {
+        _proc?.kill(ProcessSignal.sigkill);
+      } catch (_) {}
+    });
+  }
+
 
   void _emit() => onProgress?.call(_progress);
 

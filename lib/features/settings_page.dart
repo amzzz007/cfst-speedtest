@@ -157,6 +157,25 @@ class SettingsPage extends StatelessWidget {
                           ),
                         ),
                       ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: CfstGhostButton(
+                          label: state.netDiagRunning ? '检测中…' : '网络自检',
+                          icon: Icons.wifi_tethering_rounded,
+                          onPressed: state.netDiagRunning
+                              ? null
+                              : () async {
+                                  await state.runNetDiag();
+                                  if (!context.mounted) return;
+                                  await showDetailDialog(
+                                    context,
+                                    title: '网络连通性自检',
+                                    content: state.netDiagReport ?? '（无结果）',
+                                    isError: (state.netDiagReport ?? '').contains('全部失败'),
+                                  );
+                                },
+                        ),
+                      ),
                     ],
                   ),
                 ],
