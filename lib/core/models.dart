@@ -121,7 +121,21 @@ class RunProgress {
     this.message = '',
   });
 
-  double get ratio => total <= 0 ? 0 : (done / total).clamp(0.0, 1.0);
+  /// 进度比例（0~1）
+  ///
+  /// 延迟阶段用 done/total；进入下载阶段后延迟阶段已 100%，
+  /// 若仍按 done/total 计算会让进度环从满格倒退回 0，故按阶段分别处理：
+  /// 延迟阶段占前 70%，下载阶段占后 30%。
+  double get ratio {
+    if (phase == RunPhase.download) {
+      final dlTotal = total <= 0 ? 1 : total;
+      final dlRatio = (done / dlTotal).clamp(0.0, 1.0);
+      return (0.70 + 0.30 * dlRatio).clamp(0.0, 1.0);
+    }
+    if (phase == RunPhase.done) return 1.0;
+    if (total <= 0) return 0.0;
+    return (done / total).clamp(0.0, 1.0) * 0.70;
+  }
 
   RunProgress copyWith({
     RunPhase? phase,

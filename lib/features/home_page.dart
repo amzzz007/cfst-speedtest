@@ -128,11 +128,15 @@ class _HomePageState extends State<HomePage> with TickerProviderStateMixin {
                             left: 0,
                             right: 0,
                             bottom: 0,
-                            child: WorldMapView(
-                              selfLon: loc.hasCoords ? loc.lon : null,
-                              selfLat: loc.hasCoords ? loc.lat : null,
-                              hits: s.regionHits,
-                              globalView: s.testStarted,
+                            // 地图要绘制 177 个国家轮廓，开销大；
+                            // 用 RepaintBoundary 隔离，进度刷新时不重绘地图
+                            child: RepaintBoundary(
+                              child: WorldMapView(
+                                selfLon: loc.hasCoords ? loc.lon : null,
+                                selfLat: loc.hasCoords ? loc.lat : null,
+                                hits: s.regionHits,
+                                globalView: s.testStarted,
+                              ),
                             ),
                           ),
                           HeaderGradient(
@@ -382,7 +386,8 @@ class _SpeedCard extends StatelessWidget {
           if (running || p.phase == RunPhase.done || p.phase == RunPhase.stopped)
             Row(
               children: [
-                ProgressRing(
+                RepaintBoundary(
+                  child: ProgressRing(
                   ratio: p.ratio,
                   size: 120,
                   running: running,
@@ -391,6 +396,7 @@ class _SpeedCard extends StatelessWidget {
                       ? '下载 ${p.done}/${p.total > 0 ? p.total : s.downloadTotal}'
                       : '延迟 ${p.done}/${p.total}',
                   centerBottom: '用时 ${_fmtDur(p.elapsed)}',
+                  ),
                 ),
                 const SizedBox(width: 14),
                 Expanded(

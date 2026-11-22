@@ -88,18 +88,31 @@ class CfstTheme {
         thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 8),
         overlayShape: const RoundSliderOverlayShape(overlayRadius: 16),
       ),
+      // Switch 主题：
+      // 之前 thumbColor 在选中态用白色、trackColor 用浅橙，两者对比不足，
+      // 加上 trackOutlineColor 被设为透明，开启态的轨道会糊成一大块橙色，
+      // 视觉上拇指球"消失"。这里改成深橙轨道 + 纯白拇指 + 描边，保证可辨识。
       switchTheme: SwitchThemeData(
         thumbColor: WidgetStateProperty.resolveWith(
           (s) => s.contains(WidgetState.selected)
               ? Colors.white
-              : CfstColors.textTertiary,
+              : const Color(0xFFFFFFFF),
         ),
         trackColor: WidgetStateProperty.resolveWith(
           (s) => s.contains(WidgetState.selected)
-              ? CfstColors.primary
-              : const Color(0xFFE8DCCE),
+              ? CfstColors.primaryDeep
+              : const Color(0xFFE0D3C4),
         ),
-        trackOutlineColor: WidgetStateProperty.all(Colors.transparent),
+        trackOutlineColor: WidgetStateProperty.resolveWith(
+          (s) => s.contains(WidgetState.selected)
+              ? CfstColors.primaryDeep
+              : const Color(0xFFCFC0AF),
+        ),
+        thumbIcon: WidgetStateProperty.resolveWith(
+          (s) => s.contains(WidgetState.selected)
+              ? const Icon(Icons.check, size: 12, color: CfstColors.primaryDeep)
+              : null,
+        ),
       ),
       snackBarTheme: const SnackBarThemeData(
         backgroundColor: CfstColors.surfaceAlt,

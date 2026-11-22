@@ -313,11 +313,16 @@ class CfstEngine {
     pump(proc.stdout);
     pump(proc.stderr);
 
-    _ticker = Timer.periodic(const Duration(milliseconds: 200), (_) {
-      if (_startAt != null) {
-        _progress = _progress.copyWith(elapsed: DateTime.now().difference(_startAt!));
-        _emit();
-      }
+    // 每 100ms 刷新一次「用时」，与进度环的补间配合，读数连续跳动。
+    // 进度环本身用 TweenAnimationBuilder 平滑，这里只负责时间文本。
+    _ticker = Timer.periodic(const Duration(milliseconds: 100), (_) {
+      final start = _startAt;
+      if (start == null) return;
+      final elapsed = DateTime.now().difference(start);
+      // 秒数没变就不重建，避免无谓的整页刷新
+      if (elapsed.inSeconds == _progress.elapsed.inSeconds) return;
+      _progress = _progress.copyWith(elapsed: elapsed);
+      _emit();
     });
 
     proc.exitCode.then((code) async {

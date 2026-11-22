@@ -30,44 +30,55 @@ class ProgressRing extends StatelessWidget {
     return SizedBox(
       width: size,
       height: size,
-      child: CustomPaint(
-        painter: _RingPainter(ratio: ratio.clamp(0.0, 1.0), running: running),
-        child: Center(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(
-                centerTop,
-                style: TextStyle(
-                  fontSize: size * 0.155,
-                  height: 1.05,
-                  fontWeight: FontWeight.w600,
-                  color: CfstColors.textPrimary,
-                  fontFeatures: const [FontFeature.tabularFigures()],
-                ),
+      // 进度来自引擎 stdout 的离散跳变（每测完一个 IP 才更新一次），
+      // 直接赋给圆弧会一格一格地跳。用 TweenAnimationBuilder 补间让它平滑转动。
+      child: TweenAnimationBuilder<double>(
+        tween: Tween<double>(end: ratio.clamp(0.0, 1.0)),
+        duration: running
+            ? const Duration(milliseconds: 420)
+            : const Duration(milliseconds: 700),
+        curve: Curves.easeOutCubic,
+        builder: (context, animatedRatio, _) {
+          return CustomPaint(
+            painter: _RingPainter(ratio: animatedRatio, running: running),
+            child: Center(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    centerTop,
+                    style: TextStyle(
+                      fontSize: size * 0.155,
+                      height: 1.05,
+                      fontWeight: FontWeight.w600,
+                      color: CfstColors.textPrimary,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    centerMid,
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(
+                      fontSize: 11.5,
+                      height: 1.3,
+                      color: CfstColors.textSecondary,
+                    ),
+                  ),
+                  const SizedBox(height: 3),
+                  Text(
+                    centerBottom,
+                    style: const TextStyle(
+                      fontSize: 11.5,
+                      color: CfstColors.primarySoft,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                ],
               ),
-              const SizedBox(height: 6),
-              Text(
-                centerMid,
-                textAlign: TextAlign.center,
-                style: const TextStyle(
-                  fontSize: 11.5,
-                  height: 1.3,
-                  color: CfstColors.textSecondary,
-                ),
-              ),
-              const SizedBox(height: 3),
-              Text(
-                centerBottom,
-                style: const TextStyle(
-                  fontSize: 11.5,
-                  color: CfstColors.primarySoft,
-                  fontWeight: FontWeight.w500,
-                ),
-              ),
-            ],
-          ),
-        ),
+            ),
+          );
+        },
       ),
     );
   }
