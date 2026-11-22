@@ -36,10 +36,14 @@ class CfstEngine {
   /// 回调：结果更新（下载阶段结束后给出最终列表）
   void Function(List<SpeedResult> results)? onResults;
 
+  Map<String, dynamic>? _activeParams;
   Timer? _ticker;
   DateTime? _startAt;
   RunProgress _progress = const RunProgress();
   final List<SpeedResult> _scratch = [];
+
+  /// 当前的过滤条件摘要（用于 0 结果时的诊断提示）
+  String get _filterHint => _activeParams?['tl']?.toString() ?? '?';
 
   /// 解析并准备引擎可执行文件路径
   ///
@@ -220,6 +224,7 @@ class CfstEngine {
     required String builtinIpv6,
   }) async {
     if (isRunning) throw EngineException('已有测速在运行');
+    _activeParams = params.toJson();
 
     final bin = await resolveBinary();
     final dir = await _ensureWorkDir();
@@ -324,9 +329,21 @@ class CfstEngine {
         );
         onResults?.call(results);
       } else {
+        String msg;
+        if (code != 0) {
+          msg = '引擎异常退出（码 $code）';
+        } else if (_progress.usable == 0) {
+          // 引擎跑完但一个可用 IP 都没有：最常见是延迟/丢包过滤太严
+          msg = '测速完成，但没有可用 IP。\n'
+              '常见原因：① 延迟上限 [-tl] 太严（当前 ${_filterHint}）'
+              '② 网络走了代理会全部失败 ③ 运营商限制。\n'
+              '建议：把「平均延迟上限」调到 9999 再测一次，看真实延迟分布。';
+        } else {
+          msg = '测速完成，但结果被过滤掉了（可用 ${_progress.usable} 个）';
+        }
         _progress = _progress.copyWith(
           phase: code == 0 ? RunPhase.done : RunPhase.error,
-          message: code == 0 ? '测速完成，但没有符合条件的结果' : '引擎异常退出（码 $code）',
+          message: msg,
         );
       }
       _emit();

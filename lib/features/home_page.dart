@@ -328,6 +328,31 @@ class _SpeedCard extends StatelessWidget {
                 ),
               ],
             ),
+          // 进度消息（引擎提示、0 结果诊断等）
+          if (p.message.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+              decoration: BoxDecoration(
+                color: (p.phase == RunPhase.error
+                        ? CfstColors.danger
+                        : CfstColors.primary)
+                    .withValues(alpha: 0.12),
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: Text(
+                p.message,
+                style: TextStyle(
+                  fontSize: 11.5,
+                  height: 1.5,
+                  color: p.phase == RunPhase.error
+                      ? CfstColors.danger
+                      : CfstColors.textSecondary,
+                ),
+              ),
+            ),
+          ],
           const SizedBox(height: 14),
           // 按钮
           Row(

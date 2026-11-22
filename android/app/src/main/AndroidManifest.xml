@@ -1,7 +1,13 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- 测速引擎需要建立大量 TCP 连接 -->
+    <uses-permission android:name="android.permission.INTERNET"/>
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
+    <!-- 公网 IP 归属地查询走 HTTP/IP，需允许明文（ip-api 免费版为 http） -->
+
     <application
         android:extractNativeLibs="true"
-        android:label="cfst"
+        android:label="CFST 测速"
+        android:usesCleartextTraffic="true"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher">
         <activity
