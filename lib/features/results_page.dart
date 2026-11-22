@@ -25,6 +25,12 @@ class _ResultsPageState extends State<ResultsPage> {
 
   List<SpeedResult> get _sorted {
     final list = [...s.results];
+    // 只测延迟时速度为 0，默认排序改用延迟
+    final onlyDelay = s.params['dd'] == true;
+    if (onlyDelay && _sort == _SortBy.speed) {
+      list.sort((a, b) => a.delayMs.compareTo(b.delayMs));
+      return list;
+    }
     switch (_sort) {
       case _SortBy.speed:
         list.sort((a, b) => b.speedMBs.compareTo(a.speedMBs));

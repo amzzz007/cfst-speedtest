@@ -73,6 +73,14 @@ void main() {
     expect(p['n'], 200);
   });
 
+  test('默认只测延迟（-dd 开启）', () {
+    final p = CfstParams();
+    expect(p['dd'], isTrue);
+    expect(p.toArgs(), contains('-dd'));
+    p.set('dd', false);
+    expect(p.toArgs(), isNot(contains('-dd')));
+  });
+
   test('参数可编码解码', () {
     final p = CfstParams();
     p.set('n', 77);

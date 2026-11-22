@@ -197,6 +197,16 @@ const List<ParamSpec> kParamSpecs = [
     textDefault: '',
   ),
   ParamSpec(
+    key: 'dd',
+    flag: '-dd',
+    label: '只测延迟（禁用下载测速）',
+    hint: '开启后只测延迟并按延迟排序，速度快数倍。默认开启：手机下载带宽有限，'
+        '下载测速常常测不出速度（显示 0.00）',
+    group: ParamGroup.test,
+    kind: ParamKind.boolSwitch,
+    defaultValue: 1,
+  ),
+  ParamSpec(
     key: 'getcolo',
     flag: '-getcolo',
     label: '强制获取地区码',
@@ -488,6 +498,9 @@ class CfstParams {
 
     final cfcolo = selectedRegions.join(',');
     if (cfcolo.isNotEmpty) addFlag('-cfcolo', cfcolo);
+
+    // 只测延迟（默认开启）：速度会恒为 0，但结果按延迟排序更实用
+    if (_values['dd'] == true) args.add('-dd');
 
     if (_values['getcolo'] == true) args.add('-getcolo');
     if (_values['allip'] == true) args.add('-allip');

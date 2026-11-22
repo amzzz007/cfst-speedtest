@@ -115,43 +115,34 @@ class _HomePageState extends State<HomePage> with TickerProviderStateMixin {
                 child: Stack(
                   clipBehavior: Clip.none,
                   children: [
-                    // 地图本体（折叠时裁剪掉，只留把手条）
+                    // 地图占满整块，标题与胶囊浮在其上（不再用大幅渐变遮盖地图）
                     Positioned(
                       top: 0,
                       left: 0,
                       right: 0,
                       height: expandedHeight,
-                      child: Stack(
-                        children: [
-                          Positioned(
-                            top: 96,
-                            left: 0,
-                            right: 0,
-                            bottom: 0,
-                            // 地图要绘制 177 个国家轮廓，开销大；
-                            // 用 RepaintBoundary 隔离，进度刷新时不重绘地图
-                            child: RepaintBoundary(
-                              child: WorldMapView(
-                                selfLon: loc.hasCoords ? loc.lon : null,
-                                selfLat: loc.hasCoords ? loc.lat : null,
-                                hits: s.regionHits,
-                                globalView: s.testStarted,
-                              ),
-                            ),
-                          ),
-                          HeaderGradient(
-                            height: 300,
-                            title: '位置',
-                            titleTop: 24,
-                            capsuleTop: 68,
-                            capsule: LocationPill(
-                              country: s.ipLoading ? '定位中' : loc.shortCountry,
-                              ip: s.ipLoading ? '···' : loc.displayIp,
-                              loading: s.ipLoading,
-                              onTap: () => s.refreshIp(force: true),
-                            ),
-                          ),
-                        ],
+                      child: RepaintBoundary(
+                        child: WorldMapView(
+                          selfLon: loc.hasCoords ? loc.lon : null,
+                          selfLat: loc.hasCoords ? loc.lat : null,
+                          hits: s.regionHits,
+                          globalView: s.testStarted,
+                        ),
+                      ),
+                    ),
+                    // 顶部细窄的标题条（半透明，仅压住最上面一小条，不遮地图）
+                    Positioned(
+                      top: 0,
+                      left: 0,
+                      right: 0,
+                      child: _MapTopBar(
+                        title: '位置',
+                        capsule: LocationPill(
+                          country: s.ipLoading ? '定位中' : loc.shortCountry,
+                          ip: s.ipLoading ? '···' : loc.displayIp,
+                          loading: s.ipLoading,
+                          onTap: () => s.refreshIp(force: true),
+                        ),
                       ),
                     ),
                     // 折叠时盖一层页面底色，隐藏地图内容
@@ -236,6 +227,42 @@ class _HomePageState extends State<HomePage> with TickerProviderStateMixin {
           ),
         );
       },
+    );
+  }
+}
+
+/// 地图顶部条：标题 + 定位胶囊，压在图上只占很窄一条
+class _MapTopBar extends StatelessWidget {
+  final String title;
+  final Widget capsule;
+
+  const _MapTopBar({required this.title, required this.capsule});
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(18, 8, 18, 6),
+          child: Row(
+            children: [
+              Text(
+                title,
+                style: const TextStyle(
+                  fontSize: 17,
+                  fontWeight: FontWeight.w600,
+                  letterSpacing: 1.2,
+                  color: CfstColors.textPrimary,
+                ),
+              ),
+              const Spacer(),
+            ],
+          ),
+        ),
+        capsule,
+        const SizedBox(height: 6),
+      ],
     );
   }
 }
@@ -516,7 +543,13 @@ class _ResultSection extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final sorted = [...state.results]..sort((a, b) => b.speedMBs.compareTo(a.speedMBs));
+    // 只测延迟（-dd）时速度恒为 0，按速度排序没有意义 → 改按延迟升序
+    final onlyDelay = state.params['dd'] == true;
+    final sorted = [...state.results]..sort(
+        onlyDelay
+            ? (a, b) => a.delayMs.compareTo(b.delayMs)
+            : (a, b) => b.speedMBs.compareTo(a.speedMBs),
+      );
     final shown = sorted.take(visibleCount).toList();
     final hasMore = sorted.length > visibleCount;
 
@@ -568,6 +601,8 @@ class ResultRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colo = result.colo == 'N/A' ? null : result.colo;
+    // 只测延迟模式下速度恒为 0，主数值改为显示延迟
+    final onlyDelay = state.params['dd'] == true;
 
     return CfstCard(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
@@ -599,7 +634,9 @@ class ResultRow extends StatelessWidget {
                 ),
                 const SizedBox(height: 3),
                 Text(
-                  '${result.delayMs.toStringAsFixed(0)} ms · 丢包 ${(result.lossRate * 100).toStringAsFixed(0)}%',
+                  onlyDelay
+                      ? '丢包 ${(result.lossRate * 100).toStringAsFixed(0)}%'
+                      : '${result.delayMs.toStringAsFixed(0)} ms · 丢包 ${(result.lossRate * 100).toStringAsFixed(0)}%',
                   style: const TextStyle(
                     fontSize: 10.5,
                     color: CfstColors.textTertiary,
@@ -613,16 +650,20 @@ class ResultRow extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.end,
               children: [
                 Text(
-                  result.speedMBs.toStringAsFixed(2),
-                  style: const TextStyle(
+                  onlyDelay
+                      ? result.delayMs.toStringAsFixed(0)
+                      : result.speedMBs.toStringAsFixed(2),
+                  style: TextStyle(
                     fontSize: 14.5,
                     fontWeight: FontWeight.w700,
-                    color: CfstColors.mint,
-                    fontFeatures: [FontFeature.tabularFigures()],
+                    color: onlyDelay ? CfstColors.primaryDeep : CfstColors.mint,
+                    fontFeatures: const [FontFeature.tabularFigures()],
                   ),
                 ),
-                const Text('MB/s',
-                    style: TextStyle(fontSize: 9, color: CfstColors.textTertiary)),
+                Text(
+                  onlyDelay ? 'ms' : 'MB/s',
+                  style: const TextStyle(fontSize: 9, color: CfstColors.textTertiary),
+                ),
               ],
             ),
             const SizedBox(width: 10),

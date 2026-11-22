@@ -259,11 +259,15 @@ class CfstEngine {
       '-o', csvPath,
     ];
 
+    // 只关颜色输出，便于逐行解析。
+    // 注意：实测显式设置 GOMAXPROCS 反而会让可用数骤降
+    //（=1 时仅 6 条，=2 及以上直接 0 条），不设置时最稳（20 条）。
+    // 因此这里刻意清空该变量，让 Go 运行时自行决定。
     final env = <String, String>{
       ...Platform.environment,
-      // 关闭彩色输出便于解析；同时避免首次运行打印 license
       'NO_COLOR': '1',
       'TERM': 'dumb',
+      'GOMAXPROCS': '',
     };
 
     _appendLog('▶ $bin ${args.join(' ')}');
@@ -343,10 +347,13 @@ class CfstEngine {
           currentSpeed: results.first.speedMBs,
         );
         onResults?.call(results);
+      } else if (_stopRequested) {
+        // 用户主动停止：不是异常，保持 stopped 阶段和已有提示
+        _progress = _progress.copyWith(phase: RunPhase.stopped);
       } else {
         String msg;
         if (code != 0) {
-          msg = '引擎异常退出（码 $code）';
+          msg = '引擎退出码 $code，未产出结果';
         } else if (_progress.usable == 0) {
           // 引擎跑完但一个可用 IP 都没有：最常见是延迟/丢包过滤太严
           msg = '测速完成，但没有可用 IP。\n'
@@ -416,31 +423,44 @@ class CfstEngine {
   }
 
   /// 停止测速
+  bool _stopRequested = false;
+  Timer? _forceSettleTimer;
+
   Future<void> stop() async {
     final p = _proc;
     if (p == null) return;
-    _appendLog('⏹ 正在停止…');
-    _progress = _progress.copyWith(phase: RunPhase.stopped, message: '正在停止…');
+
+    // 引擎（Go 版 cfst）不订阅任何信号，收到 SIGINT/SIGTERM 会直接终止，
+    // 不会执行 ExportCsv，因此本次测速结果无法保留。
+    // 这是引擎自身的限制，App 侧如实告知，而不是把退出码当成"异常"。
+    _stopRequested = true;
+    _appendLog('⏹ 用户停止测速（引擎不响应信号，本次结果不保留）');
+    _progress = _progress.copyWith(
+      phase: RunPhase.stopped,
+      message: '已停止。说明：测速引擎只在全部跑完后才写结果文件，'
+          '中途停止无法保留已测数据；如需保留请让它跑完，'
+          '或用「可用数量提前结束 -tn」让它提前完成。',
+    );
     _emit();
     try {
-      p.kill(ProcessSignal.sigint);
+      p.kill(ProcessSignal.sigterm);
     } catch (_) {}
-    // 3 秒后强杀
-    Timer(const Duration(seconds: 3), () {
-      try {
-        p.kill(ProcessSignal.sigkill);
-      } catch (_) {}
-    });
   }
 
+
+  /// 极简 CSV 拆分（引擎输出不含引号包裹字段）
+  /// 读取引擎写出的 result.csv（这是唯一可信的结果来源）
   Future<List<SpeedResult>> _readCsv(String path) async {
     try {
       final f = File(path);
       if (!await f.exists()) return [];
       var text = await f.readAsString();
       if (text.startsWith('\uFEFF')) text = text.substring(1);
-      final lines = text.split(RegExp(r'\r?\n')).where((l) => l.trim().isNotEmpty).toList();
-      if (lines.isEmpty) return [];
+      final lines = text
+          .split(RegExp(r'\r?\n'))
+          .where((l) => l.trim().isNotEmpty)
+          .toList();
+      if (lines.length < 2) return [];
       final out = <SpeedResult>[];
       for (var i = 1; i < lines.length; i++) {
         final r = SpeedResult.fromCsvCells(_splitCsvLine(lines[i]));
@@ -448,12 +468,11 @@ class CfstEngine {
       }
       return out;
     } catch (e) {
-      _appendLog('! 读取 CSV 失败：$e');
+      _appendLog('! 读取结果文件失败：$e');
       return [];
     }
   }
 
-  /// 极简 CSV 拆分（引擎输出不含引号包裹字段）
   List<String> _splitCsvLine(String line) => line.split(',');
 
   // ===== stdout 解析 =====
