@@ -40,8 +40,6 @@ class CfstEngine {
   Timer? _ticker;
   DateTime? _startAt;
   RunProgress _progress = const RunProgress();
-  final List<SpeedResult> _scratch = [];
-
   /// 当前的过滤条件摘要（用于 0 结果时的诊断提示）
   String get _filterHint => _activeParams?['tl']?.toString() ?? '?';
 
@@ -102,8 +100,10 @@ class CfstEngine {
       ).timeout(const Duration(seconds: 5));
 
       final out = '${r.stdout}\n${r.stderr}';
-      // -h 正常退出码为 0；即使非 0，只要打印了 CloudflareST 标识也说明能执行
-      final ran = out.contains('CloudflareST') || out.contains('cfst');
+      // 必须出现引擎自报的标识才算真的跑起来了；
+      // 不能用 'cfst' 这种宽松匹配（任何输出都含该词，自检会永远通过）
+      final ran = out.contains('CloudflareST') &&
+          (out.contains('v2.') || out.contains('参数'));
       if (!ran) {
         _appendLog('引擎自检未通过 exit=${r.exitCode}');
         return false;
@@ -224,12 +224,15 @@ class CfstEngine {
     required String builtinIpv6,
   }) async {
     if (isRunning) throw EngineException('已有测速在运行');
+    // 复位上一次遗留的运行态，否则第二次测速会被误判为"用户已停止"
+    _stopRequested = false;
+    _forceSettleTimer?.cancel();
+    _forceSettleTimer = null;
     _activeParams = params.toJson();
 
     final bin = await resolveBinary();
     final dir = await _ensureWorkDir();
     _log.clear();
-    _scratch.clear();
 
     // 准备 IP 文件
     final wantV6 = params['ipv6'] == true;
@@ -334,9 +337,10 @@ class CfstEngine {
       _ticker = null;
       _proc = null;
       _appendLog('■ 引擎退出码 $code');
-      _progress = _progress.copyWith(
-        elapsed: _startAt != null ? DateTime.now().difference(_startAt!) : _progress.elapsed,
-      );
+      final endElapsed =
+          _startAt != null ? DateTime.now().difference(_startAt!) : _progress.elapsed;
+      _startAt = null; // 清空基准，避免下一轮测速沿用上一轮的时间
+      _progress = _progress.copyWith(elapsed: endElapsed);
 
       // CSV 是权威结果
       final results = await _readCsv(csvPath);
@@ -394,6 +398,22 @@ class CfstEngine {
       final hashIdx = host.indexOf('#');
       if (hashIdx > 0) host = host.substring(0, hashIdx).trim();
       if (host.isEmpty) continue;
+
+      // 「网段=数量」写法（如 172.64.0.0/24=100）要保留 =N 后缀在末尾，
+      // 端口必须插在 =N 之前，否则引擎会把 "100:443" 当成数量而报错
+      final eq = host.lastIndexOf('=');
+      if (eq > 0) {
+        final base = host.substring(0, eq);
+        final count = host.substring(eq + 1);
+        if (_hasExplicitPort(base)) {
+          out.add(host);
+        } else {
+          for (final p in ports) {
+            out.add('$base:$p=$count');
+          }
+        }
+        continue;
+      }
 
       if (_hasExplicitPort(host)) {
         out.add(host);
@@ -547,8 +567,27 @@ class CfstEngine {
     return 0;
   }
 
+  /// 推进阶段。
+  ///
+  /// 只允许在「本次运行内部」向前推进（preparing → latency → download → done），
+  /// 不能拿枚举序号直接比较：done/stopped/error 排在后面，
+  /// 若用序号判断，下一轮测速的 preparing 会被 done 挡住，界面卡在"完成"不动。
+  static const _forwardOrder = <RunPhase, int>{
+    RunPhase.idle: 0,
+    RunPhase.preparing: 1,
+    RunPhase.latency: 2,
+    RunPhase.download: 3,
+    RunPhase.done: 4,
+    RunPhase.stopped: 4,
+    RunPhase.error: 4,
+  };
+
   void _updatePhase(RunPhase p, {String? message}) {
-    if (p.ordinal() < _progress.phase.ordinal()) return;
+    final cur = _progress.phase;
+    final curRank = _forwardOrder[cur] ?? 0;
+    final newRank = _forwardOrder[p] ?? 0;
+    // 同一次运行里允许向前推进；新一轮运行（preparing）永远允许
+    if (p != RunPhase.preparing && newRank < curRank) return;
     _progress = _progress.copyWith(phase: p, message: message, done: 0);
     _emit();
   }
@@ -567,10 +606,6 @@ class CfstEngine {
     final r = await Process.run(bin, ['-h'], environment: {'NO_COLOR': '1'});
     return '${r.stdout}${r.stderr}';
   }
-}
-
-extension on RunPhase {
-  int ordinal() => RunPhase.values.indexOf(this);
 }
 
 class EngineException implements Exception {

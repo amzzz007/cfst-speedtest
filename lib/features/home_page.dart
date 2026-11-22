@@ -74,13 +74,20 @@ class _HomePageState extends State<HomePage> with TickerProviderStateMixin {
   }
 
   /// 测速刚完成：自动收起地图
+  /// 是否已排过自动折叠（避免 build 每帧都排一次回调）
+  bool _collapseScheduled = false;
+
   void _maybeAutoCollapse(RunPhase phase) {
-    final finished = phase == RunPhase.done;
-    if (finished && !_mapCollapsed && !_userOverrodeCollapse && s.results.isNotEmpty) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _setCollapsed(true);
-      });
-    }
+    if (phase != RunPhase.done) return;
+    if (_mapCollapsed || _userOverrodeCollapse || _collapseScheduled) return;
+    if (s.results.isEmpty) return;
+    _collapseScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _collapseScheduled = false;
+      if (mounted && !_mapCollapsed && !_userOverrodeCollapse) {
+        _setCollapsed(true);
+      }
+    });
   }
 
   @override

@@ -81,6 +81,52 @@ void main() {
     expect(p.toArgs(), isNot(contains('-dd')));
   });
 
+  test('旧存档类型迁移', () {
+    // 旧版把 port 存成 int、httping 存成 bool
+    final old = CfstParams.decode('{"port":2087,"httping":true}');
+    expect(old.selectedPorts, [2087]);
+    expect(old.isHttping, isTrue);
+    expect(old.modeName, 'HTTPing');
+  });
+
+  test('多端口不破坏「网段=数量」写法', () {
+    final p = CfstParams();
+    p.set('port', '443,2053');
+    // 展开逻辑在引擎里，这里验证参数本身能正确取出两个端口
+    expect(p.selectedPorts, [443, 2053]);
+  });
+
+  test('关闭 dd 时恢复下载相关参数', () {
+    final p = CfstParams();
+    p.set('dd', false);
+    final args = p.toArgs();
+    expect(args, contains('-durl'));
+    expect(args, contains('-dn'));
+    expect(args, contains('-dt'));
+  });
+
+  test('开启 dd 时不下发下载相关参数', () {
+    final p = CfstParams();
+    expect(p['dd'], isTrue);
+    final args = p.toArgs();
+    expect(args, isNot(contains('-durl')));
+    expect(args, isNot(contains('-dn')));
+  });
+
+  test('RunProgress 阶段比例单调不减', () {
+    const latency = RunProgress(
+      phase: RunPhase.latency, done: 500, total: 1000, usable: 10,
+    );
+    const download = RunProgress(
+      phase: RunPhase.download, done: 1, total: 10, usable: 10,
+    );
+    const done = RunProgress(phase: RunPhase.done, done: 10, total: 10);
+    // 延迟阶段末 70%，下载阶段起步不低于它，完成后 100%
+    expect(latency.ratio, closeTo(0.35, 0.001));
+    expect(download.ratio, greaterThanOrEqualTo(0.70));
+    expect(done.ratio, 1.0);
+  });
+
   test('参数可编码解码', () {
     final p = CfstParams();
     p.set('n', 77);

@@ -102,13 +102,29 @@ class AppState extends ChangeNotifier {
 
   void _bindEngine() {
     engine.onProgress = (p) {
+      // 只在界面可见字段真正变化时重建，避免每 100ms 无意义刷新
+      final changed = p.phase != progress.phase ||
+          p.done != progress.done ||
+          p.total != progress.total ||
+          p.usable != progress.usable ||
+          p.currentSpeed != progress.currentSpeed ||
+          p.message != progress.message;
       progress = p;
       if (p.phase == RunPhase.download && p.total > 0) downloadTotal = p.total;
-      notifyListeners();
+      if (changed) notifyListeners();
     };
     engine.onLog = (line) {
+      // 日志逐行 notifyListeners 会让整个界面反复重建（地图/列表），是卡顿主因。
+      // 改为节流：最多每 500ms 通知一次，既保证日志面板实时刷新，又不拖累主界面。
       _addLog(line);
-      notifyListeners();
+      _logDirty = true;
+      _logNotifyThrottle ??= Timer(const Duration(milliseconds: 500), () {
+        _logNotifyThrottle = null;
+        if (_logDirty) {
+          _logDirty = false;
+          notifyListeners();
+        }
+      });
     };
     engine.onResults = (r) {
       results
@@ -117,6 +133,12 @@ class AppState extends ChangeNotifier {
       notifyListeners();
     };
   }
+
+  bool _logDirty = false;
+  Timer? _logNotifyThrottle;
+
+  /// 清空日志脏标记（日志面板消费后调用）
+  void markLogClean() => _logDirty = false;
 
   void _addLog(String line) {
     logs.add(line);

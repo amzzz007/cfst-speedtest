@@ -382,7 +382,10 @@ class CfstParams {
 
   /// 选中的端口列表（-tp 多选）
   List<int> get selectedPorts {
-    final raw = (_values['port'] ?? '').toString().trim();
+    // 兼容旧版存档：port 曾是 int，新版为逗号分隔字符串
+    final v = _values['port'];
+    if (v is num) return [v.toInt()];
+    final raw = (v ?? '').toString().trim();
     if (raw.isEmpty) return const [443];
     final list = raw
         .split(',')
@@ -405,7 +408,12 @@ class CfstParams {
   }
 
   /// 是否 HTTPing 模式
-  bool get isHttping => (_values['httping'] ?? 'TCPing') == 'HTTPing';
+  bool get isHttping {
+    final v = _values['httping'];
+    // 兼容旧版存档：httping 曾是 bool
+    if (v is bool) return v;
+    return (v ?? 'TCPing').toString() == 'HTTPing';
+  }
 
   /// 当前测速模式名
   String get modeName => isHttping ? 'HTTPing' : 'TCPing';
@@ -449,9 +457,24 @@ class CfstParams {
     if (s == null || s.isEmpty) return CfstParams();
     try {
       final m = jsonDecode(s);
-      if (m is Map<String, dynamic>) return CfstParams(m);
+      if (m is Map<String, dynamic>) return CfstParams(_migrate(m));
     } catch (_) {}
     return CfstParams();
+  }
+
+  /// 旧存档迁移：把历史类型统一成新结构，避免升级后参数失效
+  static Map<String, dynamic> _migrate(Map<String, dynamic> m) {
+    final out = Map<String, dynamic>.from(m);
+    // port: int -> "443"
+    final port = out['port'];
+    if (port is num) out['port'] = port.toInt().toString();
+    // httping: bool -> "TCPing"/"HTTPing"
+    final httping = out['httping'];
+    if (httping is bool) out['httping'] = httping ? 'HTTPing' : 'TCPing';
+    // cfcolo: 保证是字符串
+    final cfcolo = out['cfcolo'];
+    if (cfcolo is List) out['cfcolo'] = cfcolo.join(',');
+    return out;
   }
 
   void resetAll() {
@@ -478,8 +501,11 @@ class CfstParams {
     final url = (_values['url'] as String).trim();
     if (url.isNotEmpty) addFlag('-url', url);
 
+    // 只测延迟（-dd）时下载测速不会执行，-durl 无意义，
+    // 传了只会让引擎打印"[-durl] 不会被使用"的提示噪音
+    final onlyDelay = _values['dd'] == true;
     final durl = (_values['durl'] as String).trim();
-    if (durl.isNotEmpty) addFlag('-durl', durl);
+    if (!onlyDelay && durl.isNotEmpty) addFlag('-durl', durl);
 
     if (_values['ipv6'] == true) args.add('-ipv6');
 
@@ -487,8 +513,10 @@ class CfstParams {
     addFlag('-t', '${_values['t']}');
     final tn = _values['tn'] as int;
     if (tn > 0) addFlag('-tn', '$tn');
-    addFlag('-dn', '${_values['dn']}');
-    addFlag('-dt', '${_values['dt']}');
+    if (!onlyDelay) {
+      addFlag('-dn', '${_values['dn']}');
+      addFlag('-dt', '${_values['dt']}');
+    }
 
     if (isHttping) {
       args.add('-httping');
