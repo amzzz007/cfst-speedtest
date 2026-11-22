@@ -26,7 +26,7 @@ extension ParamGroupLabel on ParamGroup {
 }
 
 /// 参数类型
-enum ParamKind { intSlider, doubleSlider, boolSwitch, text, choice }
+enum ParamKind { intSlider, doubleSlider, boolSwitch, text, choice, multiChoice, choiceOne }
 
 /// 单个参数的元数据 + 当前值
 class ParamSpec {
@@ -64,6 +64,9 @@ class ParamSpec {
 
   bool get isNumeric =>
       kind == ParamKind.intSlider || kind == ParamKind.doubleSlider;
+
+  /// 该参数的单一默认值（多选为默认选项串）
+  String get singleDefault => textDefault;
 }
 
 /// 全部参数定义（顺序即 UI 顺序）
@@ -73,12 +76,10 @@ const List<ParamSpec> kParamSpecs = [
     key: 'port',
     flag: '-tp',
     label: '测速端口',
-    hint: '延迟与下载测速使用的 TCP 端口，Cloudflare 常用 443 / 2053 / 2087 / 2096 / 8443',
+    hint: '可多选：会为每个端口各测一次，结果里以该端口为准',
     group: ParamGroup.target,
-    kind: ParamKind.intSlider,
-    min: 1,
-    max: 65535,
-    defaultValue: 443,
+    kind: ParamKind.multiChoice,
+    textDefault: '443',
   ),
   ParamSpec(
     key: 'url',
@@ -168,10 +169,12 @@ const List<ParamSpec> kParamSpecs = [
   ParamSpec(
     key: 'httping',
     flag: '-httping',
-    label: 'HTTPing 模式',
-    hint: 'HEAD 请求测速，可取到地区码；并发不宜过高',
+    label: '测速模式',
+    hint: 'TCPing：只做 TCP 握手，最快最省流量。HTTPing：发 HEAD 请求，可直接拿到地区码',
     group: ParamGroup.test,
-    kind: ParamKind.boolSwitch,
+    kind: ParamKind.choiceOne,
+    choices: const ['TCPing', 'HTTPing'],
+    textDefault: 'TCPing',
   ),
   ParamSpec(
     key: 'httpingCode',
@@ -188,9 +191,9 @@ const List<ParamSpec> kParamSpecs = [
     key: 'cfcolo',
     flag: '-cfcolo',
     label: '匹配地区',
-    hint: '只保留指定地区，如 HKG,NRT,SIN；留空为全部',
+    hint: '可多选：只保留选中地区；不选为全部（TCPing 下会自动补测地区码）',
     group: ParamGroup.test,
-    kind: ParamKind.text,
+    kind: ParamKind.multiChoice,
     textDefault: '',
   ),
   ParamSpec(
@@ -358,6 +361,7 @@ class CfstParams {
         ParamKind.intSlider => p.defaultValue.toInt(),
         ParamKind.doubleSlider => p.defaultValue.toDouble(),
         ParamKind.boolSwitch => p.defaultValue != 0,
+        // 多选与单选都存字符串（多选为逗号分隔）
         _ => p.textDefault,
       };
     }
@@ -365,6 +369,63 @@ class CfstParams {
   }
 
   dynamic operator [](String key) => _values[key];
+
+  /// 选中的端口列表（-tp 多选）
+  List<int> get selectedPorts {
+    final raw = (_values['port'] ?? '').toString().trim();
+    if (raw.isEmpty) return const [443];
+    final list = raw
+        .split(',')
+        .map((e) => int.tryParse(e.trim()))
+        .whereType<int>()
+        .where((p) => p > 0 && p <= 65535)
+        .toList();
+    return list.isEmpty ? const [443] : list;
+  }
+
+  /// 选中的地区码列表（-cfcolo 多选）
+  List<String> get selectedRegions {
+    final raw = (_values['cfcolo'] ?? '').toString().trim();
+    if (raw.isEmpty) return const [];
+    return raw
+        .split(',')
+        .map((e) => e.trim().toUpperCase())
+        .where((e) => e.isNotEmpty)
+        .toList();
+  }
+
+  /// 是否 HTTPing 模式
+  bool get isHttping => (_values['httping'] ?? 'TCPing') == 'HTTPing';
+
+  /// 当前测速模式名
+  String get modeName => isHttping ? 'HTTPing' : 'TCPing';
+
+  /// 某项参数是否与默认值不同
+  bool isChanged(String key) {
+    final spec = kParamSpecs.firstWhere((p) => p.key == key);
+    final cur = _values[key];
+    switch (spec.kind) {
+      case ParamKind.intSlider:
+        return (cur as int) != spec.defaultValue.toInt();
+      case ParamKind.doubleSlider:
+        return ((cur as double) - spec.defaultValue.toDouble()).abs() > 1e-9;
+      case ParamKind.boolSwitch:
+        return (cur as bool) != (spec.defaultValue != 0);
+      default:
+        return (cur ?? '').toString() != spec.textDefault;
+    }
+  }
+
+  /// 单项恢复默认
+  void resetOne(String key) {
+    final spec = kParamSpecs.firstWhere((p) => p.key == key);
+    _values[key] = switch (spec.kind) {
+      ParamKind.intSlider => spec.defaultValue.toInt(),
+      ParamKind.doubleSlider => spec.defaultValue.toDouble(),
+      ParamKind.boolSwitch => spec.defaultValue != 0,
+      _ => spec.textDefault,
+    };
+  }
 
   void set(String key, dynamic v) => _values[key] = v;
 
@@ -400,8 +461,9 @@ class CfstParams {
 
     bool flagSet(String flag) => true; // 全量显式传递，行为可控
 
-    final port = _values['port'] as int;
-    addFlag('-tp', '$port');
+    // 端口支持多选；主端口作为 -tp，额外端口通过 IP 条目自带端口实现
+    final ports = selectedPorts;
+    addFlag('-tp', '${ports.isEmpty ? 443 : ports.first}');
 
     final url = (_values['url'] as String).trim();
     if (url.isNotEmpty) addFlag('-url', url);
@@ -418,13 +480,13 @@ class CfstParams {
     addFlag('-dn', '${_values['dn']}');
     addFlag('-dt', '${_values['dt']}');
 
-    if (_values['httping'] == true) {
+    if (isHttping) {
       args.add('-httping');
       final code = _values['httpingCode'] as int;
       if (code > 0) addFlag('-httping-code', '$code');
     }
 
-    final cfcolo = (_values['cfcolo'] as String).trim();
+    final cfcolo = selectedRegions.join(',');
     if (cfcolo.isNotEmpty) addFlag('-cfcolo', cfcolo);
 
     if (_values['getcolo'] == true) args.add('-getcolo');

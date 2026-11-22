@@ -36,6 +36,43 @@ void main() {
     }
   });
 
+  test('端口多选解析', () {
+    final p = CfstParams();
+    p.set('port', '443,2053,2096');
+    expect(p.selectedPorts, [443, 2053, 2096]);
+    p.set('port', '');
+    expect(p.selectedPorts, [443]); // 兜底
+    p.set('port', '443');
+    expect(p.selectedPorts, [443]);
+  });
+
+  test('地区多选解析', () {
+    final p = CfstParams();
+    p.set('cfcolo', 'hkg, nrt ,SIN');
+    expect(p.selectedRegions, ['HKG', 'NRT', 'SIN']);
+    p.set('cfcolo', '');
+    expect(p.selectedRegions, isEmpty);
+  });
+
+  test('测速模式二选一', () {
+    final p = CfstParams();
+    expect(p.isHttping, isFalse);
+    expect(p.modeName, 'TCPing');
+    p.set('httping', 'HTTPing');
+    expect(p.isHttping, isTrue);
+    expect(p.modeName, 'HTTPing');
+    expect(p.toArgs(), contains('-httping'));
+  });
+
+  test('单项恢复默认', () {
+    final p = CfstParams();
+    p.set('n', 50);
+    expect(p.isChanged('n'), isTrue);
+    p.resetOne('n');
+    expect(p.isChanged('n'), isFalse);
+    expect(p['n'], 200);
+  });
+
   test('参数可编码解码', () {
     final p = CfstParams();
     p.set('n', 77);

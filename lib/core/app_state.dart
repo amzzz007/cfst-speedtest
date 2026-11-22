@@ -159,6 +159,14 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// 单项恢复默认
+  void resetParam(String key) {
+    params.resetOne(key);
+    if (key == 'dn') downloadTotal = (params['dn'] as int?) ?? 10;
+    _prefs.setString('cfst_params', params.encode());
+    notifyListeners();
+  }
+
   void resetParams() {
     params.resetAll();
     _prefs.setString('cfst_params', params.encode());
@@ -182,8 +190,11 @@ class AppState extends ChangeNotifier {
 
   String get paramsSummary {
     final p = params;
-    final mode = p['httping'] == true ? 'HTTPing' : 'TCPing';
-    return '端口 ${p['port']} · $mode · 线程 ${p['n']} · ${p['t']} 次';
+    final ports = p.selectedPorts;
+    final portText = ports.length > 1
+        ? '${ports.length} 个端口'
+        : '端口 ${ports.first}';
+    return '$portText · ${p.modeName} · 线程 ${p['n']} · ${p['t']} 次';
   }
 
   // ===== 测速控制 =====

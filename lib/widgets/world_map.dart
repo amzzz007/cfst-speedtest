@@ -76,6 +76,16 @@ class WorldMapPainter extends CustomPainter {
     this.maxHit = 1,
   });
 
+  /// 全球图标准宽高比（墨卡托世界图 2:1）
+  /// 容器比这个更高时，需要横向放大才能铺满，否则会被裁切/留白
+  static double baseZoomFor(Size size) {
+    if (size.width <= 0 || size.height <= 0) return 1.0;
+    final containerRatio = size.width / size.height;
+    const mapRatio = 2.0;
+    // 容器更"高"（比例小于 2）→ 需要放大，让高度被图填满
+    return containerRatio < mapRatio ? mapRatio / containerRatio : 1.0;
+  }
+
   @override
   void paint(Canvas canvas, Size size) {
     // 背景
@@ -110,7 +120,7 @@ class WorldMapPainter extends CustomPainter {
             pt[1],
             size: size,
             center: center,
-            zoom: zoom,
+            zoom: zoom * baseZoomFor(size),
           );
           // 跨 180° 经线时断开，避免横穿整幅地图的连线
           if (prevX != null && (p.dx - prevX).abs() > size.width * zoom * 0.5) {
@@ -138,7 +148,7 @@ class WorldMapPainter extends CustomPainter {
         h.lat,
         size: size,
         center: center,
-        zoom: zoom,
+        zoom: zoom * baseZoomFor(size),
       );
       if (p.dx < -80 || p.dx > size.width + 80 || p.dy < -80 || p.dy > size.height + 80) {
         continue;
@@ -431,7 +441,7 @@ class _WorldMapViewState extends State<WorldMapView>
       widget.selfLat!,
       size: size,
       center: _center,
-      zoom: _zoom,
+      zoom: _zoom * WorldMapPainter.baseZoomFor(size),
     );
     if (p.dx < -40 || p.dx > size.width + 40 || p.dy < -40 || p.dy > size.height + 40) {
       return const SizedBox.shrink();
@@ -455,7 +465,7 @@ class _WorldMapViewState extends State<WorldMapView>
         h.lat,
         size: size,
         center: _center,
-        zoom: _zoom,
+        zoom: _zoom * WorldMapPainter.baseZoomFor(size),
       );
       if (p.dx < 0 || p.dx > size.width || p.dy < 0 || p.dy > size.height) {
         continue;

@@ -233,9 +233,19 @@ class CfstEngine {
 
     // 准备 IP 文件
     final wantV6 = params['ipv6'] == true;
-    final text = ipText.trim().isNotEmpty
+    final baseText = ipText.trim().isNotEmpty
         ? ipText
         : (wantV6 ? builtinIpv6 : builtinIpv4);
+
+    // 多端口：cfst 的 -tp 只有一个全局值，多选端口通过给每条 IP 带上端口实现
+    // （引擎支持「网段:端口」与「IP:端口」写法，结果为该条目独占的端口）
+    final ports = params.selectedPorts;
+    var text = baseText;
+    if (ports.length > 1) {
+      text = _expandPorts(baseText, ports);
+      _appendLog('多端口模式：${ports.join(", ")}（每个端口各测一遍）');
+    }
+
     final ipFile = File('${dir.path}/ip_selected.txt');
     await ipFile.writeAsString(text);
 
@@ -352,6 +362,52 @@ class CfstEngine {
 
     // 不阻塞 UI
     unawaited(completer.future);
+  }
+
+  /// 为每个 IP / 网段条目追加端口，实现「一个 IP 在多个端口各测一次」
+  ///
+  /// 输入行格式可能是：`IP`、`IP:port`、`CIDR`、`CIDR:port`、`[v6]:port`、`CIDR=n`
+  /// 已带端口的条目保持原样（尊重用户显式指定），其余按端口列表展开。
+  String _expandPorts(String text, List<int> ports) {
+    final out = <String>[];
+    for (final rawLine in text.split(RegExp(r'\r?\n'))) {
+      final line = rawLine.trim();
+      if (line.isEmpty) continue;
+      if (line.startsWith('#') || line.startsWith('//')) {
+        out.add(line);
+        continue;
+      }
+      // 去掉行尾注释
+      var host = line;
+      final hashIdx = host.indexOf('#');
+      if (hashIdx > 0) host = host.substring(0, hashIdx).trim();
+      if (host.isEmpty) continue;
+
+      if (_hasExplicitPort(host)) {
+        out.add(host);
+        continue;
+      }
+      for (final p in ports) {
+        out.add('$host:$p');
+      }
+    }
+    return out.join('\n');
+  }
+
+  /// 判断条目是否已自带端口
+  bool _hasExplicitPort(String host) {
+    if (host.startsWith('[')) {
+      // [v6]:port
+      final close = host.indexOf(']');
+      return close > 0 && host.length > close + 1 && host[close + 1] == ':';
+    }
+    final colonCount = ':'.allMatches(host).length;
+    if (colonCount == 1) {
+      final idx = host.indexOf(':');
+      return int.tryParse(host.substring(idx + 1)) != null;
+    }
+    // 纯 IPv6（多个冒号）不带端口
+    return false;
   }
 
   /// 停止测速
