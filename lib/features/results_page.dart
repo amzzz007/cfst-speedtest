@@ -107,25 +107,7 @@ class _ResultsPageState extends State<ResultsPage> {
                       separatorBuilder: (_, __) => const SizedBox(height: 8),
                       itemBuilder: (context, i) {
                         final r = list[i];
-                        return Dismissible(
-                          key: ValueKey('${r.address}-$i'),
-                          direction: DismissDirection.endToStart,
-                          background: Container(
-                            alignment: Alignment.centerRight,
-                            padding: const EdgeInsets.only(right: 20),
-                            decoration: BoxDecoration(
-                              color: CfstColors.danger.withValues(alpha: 0.22),
-                              borderRadius: BorderRadius.circular(CfstRadius.card),
-                            ),
-                            child: const Icon(Icons.copy_rounded,
-                                color: CfstColors.danger, size: 20),
-                          ),
-                          onDismissed: (_) {
-                            s.copyResult(r);
-                            _copyToClipboard(r.copyLine);
-                          },
-                          child: ResultRow(result: r, state: s),
-                        );
+                        return ResultRow(result: r, state: s);
                       },
                     ),
             ),

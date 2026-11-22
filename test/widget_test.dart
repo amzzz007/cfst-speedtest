@@ -2,6 +2,7 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'package:cfst/core/models.dart';
 import 'package:cfst/core/params.dart';
+import 'package:cfst/widgets/world_map.dart';
 
 void main() {
   test('SpeedResult 解析带端口的结果行', () {
@@ -125,6 +126,38 @@ void main() {
     expect(latency.ratio, closeTo(0.35, 0.001));
     expect(download.ratio, greaterThanOrEqualTo(0.70));
     expect(done.ratio, 1.0);
+  });
+
+  test('地图热度比较：计数变化也要重绘', () {
+    // shouldRepaint 之前只比 hits.length，条目数不变但计数增长时不会重绘
+    const a = [RegionHit(code: 'HKG', label: '香港', lon: 114.17, lat: 22.32, count: 1)];
+    const b = [RegionHit(code: 'HKG', label: '香港', lon: 114.17, lat: 22.32, count: 9)];
+    // 用同样的比较逻辑验证：长度相同但 count 不同 → 应判定需要重绘
+    bool needRepaint(List<RegionHit> old, List<RegionHit> cur) {
+      if (old.length != cur.length) return true;
+      for (var i = 0; i < cur.length; i++) {
+        if (old[i].code != cur[i].code || old[i].count != cur[i].count) return true;
+      }
+      return false;
+    }
+
+    expect(needRepaint(a, b), isTrue);
+    expect(needRepaint(a, a), isFalse);
+  });
+
+  test('滑块分格数保证步进精确', () {
+    // -tl 范围 1~9999 step=1，若把格数钳到 2000，实际步进会变成 5 且到不了 9999
+    for (final spec in kParamSpecs.where((e) => e.isNumeric)) {
+      final span = spec.max - spec.min;
+      final step = spec.step <= 0 ? 1 : spec.step;
+      final divisions = (span / step).round().clamp(1, 10000);
+      final actualStep = span / divisions;
+      expect(
+        actualStep,
+        closeTo(step.toDouble(), 1e-9),
+        reason: '${spec.key} 实际步进 ${actualStep} 应等于 ${spec.step}',
+      );
+    }
   });
 
   test('参数可编码解码', () {

@@ -625,6 +625,21 @@ class _SliderControl extends StatelessWidget {
         ? (spec.key == 'tlr' ? current.toStringAsFixed(2) : current.toStringAsFixed(1))
         : current.toInt().toString();
 
+    // 区间大的参数（格数多）额外提供精确输入，避免只能靠拖动微调
+    final wide = (spec.max - spec.min) / (spec.step <= 0 ? 1 : spec.step) > 200;
+
+    void commit(num v) {
+      final clamped = v.clamp(spec.min, spec.max);
+      if (isDouble) {
+        final rounded = (clamped / spec.step).round() * spec.step;
+        state.setParam(spec.key, double.parse(rounded.toStringAsFixed(2)));
+      } else {
+        // 整数型：先按 step 对齐，再转成 int 存储
+        final aligned = (clamped / spec.step).round() * spec.step;
+        state.setParam(spec.key, aligned.round());
+      }
+    }
+
     return Column(
       children: [
         Row(
@@ -638,6 +653,14 @@ class _SliderControl extends StatelessWidget {
                 fontFeatures: [FontFeature.tabularFigures()],
               ),
             ),
+            const Spacer(),
+            if (wide)
+              _ExactInput(
+                key: ValueKey('${spec.key}_$display'),
+                initial: isDouble ? current : current.toInt().toDouble(),
+                isDouble: isDouble,
+                onCommit: commit,
+              ),
           ],
         ),
         Slider(
@@ -645,24 +668,25 @@ class _SliderControl extends StatelessWidget {
           min: spec.min.toDouble(),
           max: spec.max.toDouble(),
           divisions: _divisions(spec),
-          onChanged: (nv) {
-            if (isDouble) {
-              final rounded = (nv / spec.step).round() * spec.step;
-              state.setParam(spec.key, double.parse(rounded.toStringAsFixed(2)));
-            } else {
-              state.setParam(spec.key, nv.round());
-            }
-          },
+          onChanged: commit,
         ),
       ],
     );
   }
 
+  /// 滑块分格数。
+  ///
+  /// 必须保证 (max-min)/divisions == step，否则拖动时会得到与 step 不符的值
+  /// （例如 -tl 范围 1~9999、step=1，若强行钳到 2000 格，实际步进会变成 5，
+  /// 且永远拖不到 9999）。
+  /// 因此这里不钳断，只限制上限防止极端参数导致渲染卡顿；
+  /// 超过上限的参数改用「精确输入」方式设置。
   int? _divisions(ParamSpec s) {
     final span = s.max - s.min;
     if (span <= 0) return null;
     final step = s.step <= 0 ? 1 : s.step;
-    return (span / step).round().clamp(1, 2000);
+    final exact = (span / step).round();
+    return exact.clamp(1, 10000);
   }
 
   String _unitFor(String key) => switch (key) {
@@ -679,4 +703,66 @@ class _SliderControl extends StatelessWidget {
         'p' => ' 条',
         _ => '',
       };
+}
+
+/// 精确数值输入（用在区间大的参数上，如 -tl 的 1~9999）
+class _ExactInput extends StatefulWidget {
+  final double initial;
+  final bool isDouble;
+  final void Function(num) onCommit;
+
+  const _ExactInput({
+    super.key,
+    required this.initial,
+    required this.isDouble,
+    required this.onCommit,
+  });
+
+  @override
+  State<_ExactInput> createState() => _ExactInputState();
+}
+
+class _ExactInputState extends State<_ExactInput> {
+  late final TextEditingController _ctrl = TextEditingController(
+    text: widget.isDouble ? widget.initial.toString() : widget.initial.toInt().toString(),
+  );
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  void _submit(String v) {
+    final parsed = double.tryParse(v.trim());
+    if (parsed != null) widget.onCommit(parsed);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      width: 84,
+      height: 30,
+      child: TextField(
+        controller: _ctrl,
+        keyboardType: const TextInputType.numberWithOptions(decimal: true),
+        textAlign: TextAlign.center,
+        style: const TextStyle(fontSize: 12, color: CfstColors.textPrimary),
+        decoration: InputDecoration(
+          isDense: true,
+          contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+          filled: true,
+          fillColor: CfstColors.fieldBg,
+          hintText: '精确值',
+          hintStyle: const TextStyle(fontSize: 10.5, color: CfstColors.textTertiary),
+          border: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(8),
+            borderSide: BorderSide.none,
+          ),
+        ),
+        onSubmitted: _submit,
+        onEditingComplete: () => _submit(_ctrl.text),
+      ),
+    );
+  }
 }

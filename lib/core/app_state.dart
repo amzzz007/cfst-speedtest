@@ -1,7 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart' show rootBundle;
+import 'package:flutter/services.dart' show rootBundle, Clipboard, ClipboardData;
 import 'prefs.dart';
 
 import 'colo_regions.dart';
@@ -191,6 +191,9 @@ class AppState extends ChangeNotifier {
 
   void resetParams() {
     params.resetAll();
+    // 与 resetParam 保持一致：恢复默认后 downloadTotal 也要跟着复位，
+    // 否则界面上的下载进度分母会停留在旧值
+    downloadTotal = (params['dn'] as int?) ?? 10;
     _prefs.setString('cfst_params', params.encode());
     notifyListeners();
   }
@@ -252,8 +255,12 @@ class AppState extends ChangeNotifier {
   }
 
   // ===== 复制 / 导出 =====
+  /// 复制单条结果到剪贴板。
+  ///
+  /// 此前只记录 lastCopied 而没有真正写剪贴板，导致点结果行"没反应"。
   void copyResult(SpeedResult r) {
     lastCopied = r.copyLine;
+    Clipboard.setData(ClipboardData(text: r.copyLine));
     notifyListeners();
   }
 

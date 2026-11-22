@@ -195,12 +195,21 @@ class WorldMapPainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(covariant WorldMapPainter old) =>
-      old.center != center ||
-      old.zoom != zoom ||
-      old.hits.length != hits.length ||
-      old.maxHit != maxHit ||
-      old.countries != countries;
+  bool shouldRepaint(covariant WorldMapPainter old) {
+    if (old.center != center || old.zoom != zoom || old.maxHit != maxHit) {
+      return true;
+    }
+    if (old.countries != countries) return true;
+    // 只比长度会漏掉"条目数不变但计数变化"的情况（如同一地区数量增长），
+    // 导致热度点颜色/大小不更新。逐条比较 code 与 count。
+    if (old.hits.length != hits.length) return true;
+    for (var i = 0; i < hits.length; i++) {
+      if (old.hits[i].code != hits[i].code || old.hits[i].count != hits[i].count) {
+        return true;
+      }
+    }
+    return false;
+  }
 }
 
 /// 国家轮廓（扁平化后的经纬度环）
@@ -306,6 +315,9 @@ class _WorldMapViewState extends State<WorldMapView>
   /// 是否已锁定视野（测速开始后不再被本机定位拉走）
   bool _focusLocked = false;
 
+  /// 最近一次 LayoutBuilder 给出的容器尺寸（用于中心钳制）
+  Size? _lastSize;
+
   late final AnimationController _anim = AnimationController(
     vsync: this,
     duration: const Duration(milliseconds: 900),
@@ -369,9 +381,25 @@ class _WorldMapViewState extends State<WorldMapView>
     if (!mounted) return;
     _fromCenter = _center;
     _fromZoom = _zoom;
-    _toCenter = Offset(center.dx.clamp(0.0, 1.0), center.dy.clamp(0.0, 1.0));
+    _toCenter = _clampCenter(center, zoom);
     _toZoom = zoom;
     _anim.forward(from: 0);
+  }
+
+  /// 按缩放钳制中心，保证视野内始终有地图内容（避免看到纯空白区域）
+  ///
+  /// 有效缩放为 zoom * baseZoomFor(容器)，可见归一化宽度 = 1/effZoom。
+  /// 注意：clamp 的下界必须 ≤ 上界，zoom 很小时 half>0.5 会抛异常，需保护。
+  Offset _clampCenter(Offset c, double zoom) {
+    final size = _lastSize;
+    if (size == null) return Offset(c.dx.clamp(0.0, 1.0), c.dy.clamp(0.0, 1.0));
+    final eff = zoom * WorldMapPainter.baseZoomFor(size);
+    final half = 0.5 / eff;
+    if (half >= 0.5) return const Offset(0.5, 0.5);
+    return Offset(
+      c.dx.clamp(half, 1.0 - half),
+      c.dy.clamp(half, 1.0 - half),
+    );
   }
 
   @override
@@ -387,6 +415,7 @@ class _WorldMapViewState extends State<WorldMapView>
     return LayoutBuilder(
       builder: (context, box) {
         final size = Size(box.maxWidth, box.maxHeight);
+        _lastSize = size;
         return Stack(
           children: [
             Positioned.fill(
@@ -457,8 +486,12 @@ class _WorldMapViewState extends State<WorldMapView>
   }
 
   /// 每个命中地区上方显示 IP 个数标签
+  ///
+  /// 相邻机场（如 NRT/HND、SHA/PVG）投影后几乎重合，标签会叠在一起；
+  /// 这里按已放置标签做简单碰撞避让：与已有标签太近时向下错开一行。
   List<Widget> _buildHitLabels(Size size) {
     final out = <Widget>[];
+    final placed = <Offset>[];
     for (final h in widget.hits) {
       final p = MercatorProjection.project(
         h.lon,
@@ -470,10 +503,19 @@ class _WorldMapViewState extends State<WorldMapView>
       if (p.dx < 0 || p.dx > size.width || p.dy < 0 || p.dy > size.height) {
         continue;
       }
+      var top = p.dy - 26.0;
+      // 与已放置标签距离过近时逐行下移，最多错开 4 行
+      for (var k = 0; k < 4; k++) {
+        final candidate = Offset(p.dx, top);
+        final clash = placed.any((q) => (q - candidate).distance < 22);
+        if (!clash) break;
+        top += 22;
+      }
+      placed.add(Offset(p.dx, top));
       out.add(
         Positioned(
           left: p.dx,
-          top: p.dy - 26,
+          top: top,
           child: FractionalTranslation(
             translation: const Offset(-0.5, -0.5),
             child: _CountBadge(count: h.count, code: h.code),

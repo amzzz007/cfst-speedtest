@@ -33,8 +33,11 @@ class _HomePageState extends State<HomePage> with TickerProviderStateMixin {
   /// 地图区是否折叠（测速完成后自动设为 true）
   bool _mapCollapsed = false;
 
-  /// 用户手动展开时，锁定不再自动折叠
+  /// 用户手动展开时，本轮锁定不再自动折叠
   bool _userOverrodeCollapse = false;
+
+  /// 上一帧是否处于结束态（用于检测"新一轮测速开始"）
+  bool _lastPhaseWasTerminal = false;
 
   late final AnimationController _collapseAnim = AnimationController(
     vsync: this,
@@ -101,6 +104,14 @@ class _HomePageState extends State<HomePage> with TickerProviderStateMixin {
             p.phase == RunPhase.download ||
             p.phase == RunPhase.preparing;
 
+        // 新一轮测速开始：重置手动展开标记，恢复自动折叠行为
+        if (p.phase == RunPhase.preparing || p.phase == RunPhase.latency) {
+          if (_userOverrodeCollapse && _lastPhaseWasTerminal) {
+            _userOverrodeCollapse = false;
+          }
+        }
+        _lastPhaseWasTerminal =
+            p.phase == RunPhase.done || p.phase == RunPhase.stopped || p.phase == RunPhase.error;
         _maybeAutoCollapse(p.phase);
 
         final expandedHeight = 420.0;
@@ -109,7 +120,9 @@ class _HomePageState extends State<HomePage> with TickerProviderStateMixin {
 
         return RefreshIndicator(
           color: CfstColors.primary,
-          onRefresh: () async => _setCollapsed(false, byUser: true),
+          // 下拉只是临时展开；下一轮测速完成仍应自动折叠，
+          // 因此这里不置 _userOverrodeCollapse
+          onRefresh: () async => _setCollapsed(false),
           child: ListView(
             padding: EdgeInsets.zero,
             physics: const AlwaysScrollableScrollPhysics(),
@@ -613,7 +626,10 @@ class ResultRow extends StatelessWidget {
 
     return CfstCard(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-      onTap: () => state.copyResult(result),
+      onTap: () {
+        state.copyResult(result);
+        showCfstSnack(context, '已复制 ${result.copyLine}');
+      },
       child: Row(
         children: [
           // 左侧强调条
