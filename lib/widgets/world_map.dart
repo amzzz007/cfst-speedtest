@@ -26,19 +26,25 @@ class MercatorProjection {
     return (1.0 - y / math.pi) / 2.0;
   }
 
-  /// 归一化坐标 → 像素（给定视口中心与缩放）
+  /// 归一化坐标 → 像素
+  ///
+  /// 关键：x 与 y 必须使用同一个缩放基准，否则经纬比例会被拉伸，
+  /// 那就不是墨卡托投影了。这里统一以「世界正方形的边长」为基准：
+  ///   世界地图在 Web 墨卡托下是 1×1 的正方形（经度 360°、纬度 ±85.05°），
+  ///   zoom=1 且世界宽度等于视口宽度时，正方形铺满宽度、高度按比例。
+  /// [worldWidth] 为世界正方形在屏幕上的边长。
   static Offset project(
     double lon,
     double lat, {
     required Size size,
     required Offset center, // 归一化中心（0..1）
-    required double zoom,
+    required double worldWidth,
   }) {
     final nx = lonToX(lon);
     final ny = latToY(lat);
     return Offset(
-      (nx - center.dx) * size.width * zoom + size.width / 2,
-      (ny - center.dy) * size.height * zoom + size.height / 2,
+      (nx - center.dx) * worldWidth + size.width / 2,
+      (ny - center.dy) * worldWidth + size.height / 2,
     );
   }
 
@@ -47,10 +53,10 @@ class MercatorProjection {
     Offset px, {
     required Size size,
     required Offset center,
-    required double zoom,
+    required double worldWidth,
   }) {
-    final nx = (px.dx - size.width / 2) / (size.width * zoom) + center.dx;
-    final ny = (px.dy - size.height / 2) / (size.height * zoom) + center.dy;
+    final nx = (px.dx - size.width / 2) / worldWidth + center.dx;
+    final ny = (px.dy - size.height / 2) / worldWidth + center.dy;
     final lon = nx * 360.0 - 180.0;
     final rad = math.atan(_sinh(math.pi * (1 - 2 * ny)));
     final lat = rad * 180.0 / math.pi;
@@ -60,39 +66,43 @@ class MercatorProjection {
   static double _sinh(double x) => (math.exp(x) - math.exp(-x)) / 2;
 }
 
-/// 地图绘制：世界轮廓 + 测速地区热度点
+/// 地图绘制：世界轮廓 + 命中国家的整块高亮
+///
+/// 高亮规则（与需求一致）：
+/// 测出某地区 N 个 IP → 该地区所属国家的整块轮廓按 N 加深颜色，
+/// 角标（数字）由 [WorldMapView] 用 widget 叠加在地区坐标上，便于点击与动画。
 class WorldMapPainter extends CustomPainter {
   final List<MapCountry> countries;
   final Offset center;
-  final double zoom;
-  final List<RegionHit> hits;
+  final double worldWidth;
+  final Map<String, int> labelCounts; // 国家名 → 命中 IP 数
   final int maxHit;
+  final List<MapCountry> highlighted; // 命中的国家轮廓（用于整块着色）
+  final List<RegionHit> hits; // 用于小国兜底色块定位
 
   WorldMapPainter({
     required this.countries,
     required this.center,
-    required this.zoom,
-    this.hits = const [],
+    required this.worldWidth,
+    this.labelCounts = const {},
     this.maxHit = 1,
+    this.highlighted = const [],
+    this.hits = const [],
   });
 
-  /// 全球图标准宽高比（墨卡托世界图 2:1）
-  /// 容器比这个更高时，需要横向放大才能铺满，否则会被裁切/留白
-  static double baseZoomFor(Size size) {
-    if (size.width <= 0 || size.height <= 0) return 1.0;
-    final containerRatio = size.width / size.height;
-    const mapRatio = 2.0;
-    // 容器更"高"（比例小于 2）→ 需要放大，让高度被图填满
-    return containerRatio < mapRatio ? mapRatio / containerRatio : 1.0;
+  /// 世界正方形边长（像素）
+  ///
+  /// 墨卡托下世界图是 1×1 正方形。要「完整看到全球」，边长必须
+  /// **不超过容器较短的一边**——取较长边会让正方形超出容器、两侧被裁掉
+  /// （竖屏手机上尤其明显：高度远大于宽度，取高度就会看不到左右半球）。
+  static double worldWidthFor(Size size, {double zoom = 1.0}) {
+    final base = size.width < size.height ? size.width : size.height;
+    return base * zoom;
   }
 
   @override
   void paint(Canvas canvas, Size size) {
-    // 背景
-    canvas.drawRect(
-      Offset.zero & size,
-      Paint()..color = CfstColors.mapBg,
-    );
+    canvas.drawRect(Offset.zero & size, Paint()..color = CfstColors.mapBg);
 
     final landFill = Paint()
       ..color = CfstColors.landFill
@@ -105,108 +115,140 @@ class WorldMapPainter extends CustomPainter {
       ..strokeJoin = StrokeJoin.round
       ..isAntiAlias = true;
 
-    // 绘制陆地：对每个顶点做墨卡托投影
     canvas.save();
     canvas.clipRect(Offset.zero & size);
+
+    // 先画全部陆地（普通色）
     for (final c in countries) {
-      for (final ring in c.rings) {
-        if (ring.length < 3) continue;
-        final path = Path();
-        var started = false;
-        double? prevX;
-        for (final pt in ring) {
-          final p = MercatorProjection.project(
-            pt[0],
-            pt[1],
-            size: size,
-            center: center,
-            zoom: zoom * baseZoomFor(size),
-          );
-          // 跨 180° 经线时断开，避免横穿整幅地图的连线
-          if (prevX != null && (p.dx - prevX).abs() > size.width * zoom * 0.5) {
-            started = false;
-          }
-          if (!started) {
-            path.moveTo(p.dx, p.dy);
-            started = true;
-          } else {
-            path.lineTo(p.dx, p.dy);
-          }
-          prevX = p.dx;
-        }
-        path.close();
-        canvas.drawPath(path, landFill);
-        canvas.drawPath(path, landStroke);
+      final hit = labelCounts[c.name] ?? 0;
+      if (hit > 0) continue; // 命中的国家稍后单独画，避免重复叠加
+      _drawCountry(canvas, size, c, landFill, landStroke);
+    }
+
+    // 再画命中国家的整块高亮
+    final drawnNames = <String>{};
+    for (final c in highlighted) {
+      drawnNames.add(c.name);
+      final count = labelCounts[c.name] ?? 0;
+      if (count <= 0) continue;
+      final intensity = maxHit <= 1 ? 1.0 : (count / maxHit).clamp(0.18, 1.0);
+      // 数量越多填充越深、描边越粗
+      final fillColor = Color.lerp(
+        CfstColors.regionLight.withValues(alpha: 0.55),
+        CfstColors.regionDeep.withValues(alpha: 0.85),
+        intensity,
+      )!;
+      final fill = Paint()
+        ..color = fillColor
+        ..style = PaintingStyle.fill
+        ..isAntiAlias = true;
+      final stroke = Paint()
+        ..color = CfstColors.regionDeep
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 0.8 + 0.8 * intensity
+        ..strokeJoin = StrokeJoin.round
+        ..isAntiAlias = true;
+      _drawCountry(canvas, size, c, fill, stroke);
+    }
+
+    // 兜底：world.json 是简化数据，新加坡、巴林等小国没有轮廓，
+    // 这些地区用圆形热区表示（半径随强度增长），保证「测到就能看见」。
+    // 先建「国家名 → 该国内第一处命中地区」的索引，避免逐国线性查找
+    final countryAnchor = <String, RegionHit>{};
+    for (final h in hits) {
+      for (final n in h.countries) {
+        countryAnchor.putIfAbsent(n, () => h);
       }
     }
-    canvas.restore();
-
-    // 绘制地区热度
-    for (final h in hits) {
+    for (final e in labelCounts.entries) {
+      if (drawnNames.contains(e.key)) continue;
+      final hit = countryAnchor[e.key];
+      if (hit == null) continue;
       final p = MercatorProjection.project(
-        h.lon,
-        h.lat,
+        hit.lon,
+        hit.lat,
         size: size,
         center: center,
-        zoom: zoom * baseZoomFor(size),
+        worldWidth: worldWidth,
       );
-      if (p.dx < -80 || p.dx > size.width + 80 || p.dy < -80 || p.dy > size.height + 80) {
+      if (p.dx < -40 || p.dx > size.width + 40 || p.dy < -40 || p.dy > size.height + 40) {
         continue;
       }
-      _paintRegion(canvas, p, h.count);
+      final intensity = maxHit <= 1 ? 1.0 : (e.value / maxHit).clamp(0.18, 1.0);
+      final r = 6.0 + 10.0 * intensity;
+      canvas.drawCircle(
+        p,
+        r,
+        Paint()
+          ..color = Color.lerp(
+            CfstColors.regionLight.withValues(alpha: 0.5),
+            CfstColors.regionDeep.withValues(alpha: 0.8),
+            intensity,
+          )!,
+      );
+      canvas.drawCircle(
+        p,
+        r,
+        Paint()
+          ..color = CfstColors.regionDeep
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.2,
+      );
     }
+
+    canvas.restore();
   }
 
-  /// 地区热度点：数量越多，颜色越深、光晕越大
-  void _paintRegion(Canvas canvas, Offset p, int count) {
-    // 强度 0..1（按最大数量归一，至少给一点可见度）
-    final intensity = maxHit <= 1 ? 1.0 : (count / maxHit).clamp(0.25, 1.0);
-
-    // 外圈光晕
-    final glowRadius = 10 + 14 * intensity;
-    canvas.drawCircle(
-      p,
-      glowRadius,
-      Paint()
-        ..shader = RadialGradient(
-          colors: [
-            CfstColors.regionDeep.withValues(alpha: 0.45 * intensity),
-            CfstColors.regionDeep.withValues(alpha: 0),
-          ],
-        ).createShader(Rect.fromCircle(center: p, radius: glowRadius)),
-    );
-
-    // 实心点：颜色随数量加深
-    final dotColor = Color.lerp(
-      CfstColors.regionLight,
-      CfstColors.regionDeep,
-      intensity,
-    )!;
-    canvas.drawCircle(p, 3 + 2.5 * intensity, Paint()..color = dotColor);
-    // 白色描边让点在深色陆地上更清晰
-    canvas.drawCircle(
-      p,
-      3 + 2.5 * intensity,
-      Paint()
-        ..color = Colors.white
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 1.2,
-    );
+  void _drawCountry(
+    Canvas canvas,
+    Size size,
+    MapCountry c,
+    Paint fill,
+    Paint stroke,
+  ) {
+    for (final ring in c.rings) {
+      if (ring.length < 3) continue;
+      final path = Path();
+      var started = false;
+      double? prevX;
+      for (final pt in ring) {
+        final p = MercatorProjection.project(
+          pt[0],
+          pt[1],
+          size: size,
+          center: center,
+          worldWidth: worldWidth,
+        );
+        // 跨 180° 经线时断开，避免横穿整幅地图的连线
+        if (prevX != null && (p.dx - prevX).abs() > worldWidth * 0.5) {
+          started = false;
+        }
+        if (!started) {
+          path.moveTo(p.dx, p.dy);
+          started = true;
+        } else {
+          path.lineTo(p.dx, p.dy);
+        }
+        prevX = p.dx;
+      }
+      path.close();
+      canvas.drawPath(path, fill);
+      canvas.drawPath(path, stroke);
+    }
   }
 
   @override
   bool shouldRepaint(covariant WorldMapPainter old) {
-    if (old.center != center || old.zoom != zoom || old.maxHit != maxHit) {
+    if (old.center != center ||
+        old.worldWidth != worldWidth ||
+        old.maxHit != maxHit) {
       return true;
     }
     if (old.countries != countries) return true;
-    // 只比长度会漏掉"条目数不变但计数变化"的情况（如同一地区数量增长），
-    // 导致热度点颜色/大小不更新。逐条比较 code 与 count。
-    if (old.hits.length != hits.length) return true;
-    for (var i = 0; i < hits.length; i++) {
-      if (old.hits[i].code != hits[i].code || old.hits[i].count != hits[i].count) {
-        return true;
-      }
+    if (old.highlighted.length != highlighted.length) return true;
+    if (old.labelCounts.length != labelCounts.length) return true;
+    for (final e in labelCounts.entries) {
+      if (old.labelCounts[e.key] != e.value) return true;
     }
     return false;
   }
@@ -228,12 +270,17 @@ class RegionHit {
   final double lat;
   final int count;
 
+  /// 该地区所属的world.json 国家名列表（用于整块高亮）
+  /// 多数为单个国家；少数地区（如跨境节点）可能列出多个候选。
+  final List<String> countries;
+
   const RegionHit({
     required this.code,
     required this.label,
     required this.lon,
     required this.lat,
     required this.count,
+    this.countries = const [],
   });
 }
 
@@ -318,6 +365,12 @@ class _WorldMapViewState extends State<WorldMapView>
   /// 最近一次 LayoutBuilder 给出的容器尺寸（用于中心钳制）
   Size? _lastSize;
 
+  /// 手势状态
+  double _gestureZoomStart = 1.0;
+
+  /// 用户是否手动操作过（之后自动定位不再抢视野）
+  bool _userInteracted = false;
+
   late final AnimationController _anim = AnimationController(
     vsync: this,
     duration: const Duration(milliseconds: 900),
@@ -357,7 +410,8 @@ class _WorldMapViewState extends State<WorldMapView>
     // 测速开始：缩放到全球范围，便于观察各地分布
     if (widget.globalView && !old.globalView) {
       _focusLocked = true;
-      _animateTo(const Offset(0.5, 0.42), 1.0);
+      // 用户手动缩放过就不再强制拉回全球
+      if (!_userInteracted) _animateTo(const Offset(0.5, 0.42), 1.0);
       return;
     }
 
@@ -371,7 +425,7 @@ class _WorldMapViewState extends State<WorldMapView>
 
   /// 把视口聚焦到本机所在区域（放大到区域级）
   void _focusOnSelf(double lon, double lat) {
-    if (_focusLocked) return;
+    if (_focusLocked || _userInteracted) return;
     final cx = MercatorProjection.lonToX(lon);
     final cy = MercatorProjection.latToY(lat);
     _animateTo(Offset(cx, cy), 3.6);
@@ -386,19 +440,28 @@ class _WorldMapViewState extends State<WorldMapView>
     _anim.forward(from: 0);
   }
 
-  /// 按缩放钳制中心，保证视野内始终有地图内容（避免看到纯空白区域）
+  /// 当前世界正方形边长（像素）
+  double _worldWidth(Size size) =>
+      WorldMapPainter.worldWidthFor(size, zoom: _zoom);
+
+  /// 按缩放钳制中心，保证视野内仍有地图内容
   ///
-  /// 有效缩放为 zoom * baseZoomFor(容器)，可见归一化宽度 = 1/effZoom。
-  /// 注意：clamp 的下界必须 ≤ 上界，zoom 很小时 half>0.5 会抛异常，需保护。
+  /// 可见归一化宽度 = 视口宽 / 世界边长。世界边长恒 ≥ 视口宽时不会露出空白，
+  /// 但放大后仍需钳制中心，避免拖到地图外。
   Offset _clampCenter(Offset c, double zoom) {
     final size = _lastSize;
     if (size == null) return Offset(c.dx.clamp(0.0, 1.0), c.dy.clamp(0.0, 1.0));
-    final eff = zoom * WorldMapPainter.baseZoomFor(size);
-    final half = 0.5 / eff;
-    if (half >= 0.5) return const Offset(0.5, 0.5);
+    final ww = WorldMapPainter.worldWidthFor(size, zoom: zoom);
+    final halfX = (size.width / ww) / 2.0;
+    final halfY = (size.height / ww) / 2.0;
+    // 世界比视口小则居中，否则钳制
+    final minX = halfX >= 0.5 ? 0.5 : halfX;
+    final maxX = halfX >= 0.5 ? 0.5 : 1.0 - halfX;
+    final minY = halfY >= 0.5 ? 0.5 : halfY;
+    final maxY = halfY >= 0.5 ? 0.5 : 1.0 - halfY;
     return Offset(
-      c.dx.clamp(half, 1.0 - half),
-      c.dy.clamp(half, 1.0 - half),
+      c.dx.clamp(minX, maxX),
+      c.dy.clamp(minY, maxY),
     );
   }
 
@@ -406,6 +469,26 @@ class _WorldMapViewState extends State<WorldMapView>
   void dispose() {
     _anim.dispose();
     super.dispose();
+  }
+
+  /// 命中国家名 → 命中 IP 总数（用于整块高亮）
+  Map<String, int> get _countryCounts {
+    final m = <String, int>{};
+    for (final h in widget.hits) {
+      for (final name in h.countries) {
+        m[name] = (m[name] ?? 0) + h.count;
+      }
+    }
+    return m;
+  }
+
+  /// 命中的国家轮廓对象（避免每帧线性查找）
+  List<MapCountry> get _highlightedCountries {
+    final names = _countryCounts.keys.toSet();
+    if (names.isEmpty) return const [];
+    return (_countries ?? const <MapCountry>[])
+        .where((c) => names.contains(c.name))
+        .toList();
   }
 
   @override
@@ -416,16 +499,42 @@ class _WorldMapViewState extends State<WorldMapView>
       builder: (context, box) {
         final size = Size(box.maxWidth, box.maxHeight);
         _lastSize = size;
-        return Stack(
+        return GestureDetector(
+          // 支持拖动与双指缩放；用户手动操作后不再被自动定位打断
+          onScaleStart: (d) {
+            _gestureZoomStart = _zoom;
+            _userInteracted = true;
+          },
+          onScaleUpdate: (d) {
+            if (!mounted) return;
+            final newZoom = (_gestureZoomStart * d.scale).clamp(1.0, 12.0);
+            // 以手指位置为锚点平移中心
+            final wwNow = WorldMapPainter.worldWidthFor(size, zoom: _zoom);
+            final dx = d.focalPointDelta.dx / wwNow;
+            final dy = d.focalPointDelta.dy / wwNow;
+            setState(() {
+              _zoom = newZoom;
+              _center = _clampCenter(
+                Offset(_center.dx - dx, _center.dy - dy),
+                newZoom,
+              );
+              // 同步动画端点，避免下次自动动画从旧值开始跳变
+              _fromCenter = _center;
+              _fromZoom = _zoom;
+            });
+          },
+          child: Stack(
           children: [
             Positioned.fill(
               child: CustomPaint(
                 painter: WorldMapPainter(
                   countries: _countries ?? const [],
                   center: _center,
-                  zoom: _zoom,
-                  hits: widget.hits,
+                  worldWidth: _worldWidth(size),
+                  labelCounts: _countryCounts,
                   maxHit: maxHit,
+                  highlighted: _highlightedCountries,
+                  hits: widget.hits,
                 ),
               ),
             ),
@@ -458,6 +567,7 @@ class _WorldMapViewState extends State<WorldMapView>
               ),
             ),
           ],
+          ),
         );
       },
     );
@@ -470,7 +580,7 @@ class _WorldMapViewState extends State<WorldMapView>
       widget.selfLat!,
       size: size,
       center: _center,
-      zoom: _zoom * WorldMapPainter.baseZoomFor(size),
+      worldWidth: _worldWidth(size),
     );
     if (p.dx < -40 || p.dx > size.width + 40 || p.dy < -40 || p.dy > size.height + 40) {
       return const SizedBox.shrink();
@@ -498,7 +608,7 @@ class _WorldMapViewState extends State<WorldMapView>
         h.lat,
         size: size,
         center: _center,
-        zoom: _zoom * WorldMapPainter.baseZoomFor(size),
+        worldWidth: _worldWidth(size),
       );
       if (p.dx < 0 || p.dx > size.width || p.dy < 0 || p.dy > size.height) {
         continue;

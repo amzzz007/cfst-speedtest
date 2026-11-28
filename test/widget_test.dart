@@ -2,7 +2,9 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'package:cfst/core/models.dart';
 import 'package:cfst/core/params.dart';
+import 'package:cfst/core/colo_regions.dart';
 import 'package:cfst/widgets/world_map.dart';
+import 'package:flutter/rendering.dart' show Size;
 
 void main() {
   test('SpeedResult 解析带端口的结果行', () {
@@ -168,6 +170,44 @@ void main() {
     p.set('ipv6', true);
     // 参数本身仍为 true（供界面显示）
     expect(p['ipv6'], isTrue);
+  });
+
+  test('墨卡托投影核心性质', () {
+    // 赤道居中
+    expect(MercatorProjection.latToY(0), closeTo(0.5, 1e-9));
+    expect(MercatorProjection.lonToX(0), closeTo(0.5, 1e-9));
+    // 南北对称
+    expect(
+      MercatorProjection.latToY(30) + MercatorProjection.latToY(-30),
+      closeTo(1.0, 1e-9),
+    );
+    // 高纬度拉伸递增（墨卡托的决定性特征）
+    final d0 = (MercatorProjection.latToY(10) - MercatorProjection.latToY(0)).abs();
+    final d40 = (MercatorProjection.latToY(50) - MercatorProjection.latToY(40)).abs();
+    final d70 = (MercatorProjection.latToY(80) - MercatorProjection.latToY(70)).abs();
+    expect(d40, greaterThan(d0));
+    expect(d70, greaterThan(d40));
+  });
+
+  test('世界图完整适配竖屏容器', () {
+    // 竖屏：高度远大于宽度，世界边长必须取较窄边，否则左右被裁
+    const narrow = Size(320, 600);
+    final ww = WorldMapPainter.worldWidthFor(narrow);
+    expect(ww, lessThanOrEqualTo(narrow.width + 1e-9));
+    // 常用竖屏
+    const phone = Size(400, 340);
+    expect(WorldMapPainter.worldWidthFor(phone), lessThanOrEqualTo(phone.width));
+  });
+
+  test('机场码映射到 world.json 国家名', () {
+    // 用于地图整块高亮，必须返回地图数据里真实存在的名字
+    expect(lookupColo('NRT')?.mapCountry, 'Japan');
+    expect(lookupColo('HKG')?.mapCountry, 'China');
+    expect(lookupColo('SIN')?.mapCountry, 'Singapore');
+    expect(lookupColo('LAX')?.mapCountry, 'United States of America');
+    expect(lookupColo('FRA')?.mapCountry, 'Germany');
+    // 未收录的码返回空串，不应崩溃
+    expect(lookupColo('ZZZ'), isNull);
   });
 
   test('参数可编码解码', () {

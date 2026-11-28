@@ -319,12 +319,14 @@ class AppState extends ChangeNotifier {
     counts.forEach((code, n) {
       final reg = lookupColo(code);
       if (reg == null) return;
+      final country = reg.mapCountry;
       hits.add(RegionHit(
         code: code,
         label: reg.nameZh,
         lon: reg.lon,
         lat: reg.lat,
         count: n,
+        countries: country.isEmpty ? const [] : [country],
       ));
     });
     // 数量多的排后面，绘制时叠在上层

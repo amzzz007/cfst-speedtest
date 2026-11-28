@@ -8,7 +8,99 @@ class CfloRegion {
   final double lon;
   final double lat;
   const CfloRegion(this.code, this.nameZh, this.lon, this.lat);
+
+  /// 该机房所属国家在 assets/data/world.json 里的名字
+  /// （由 _countryOf 依据三字码前缀推断，用于地图整块高亮）
+  String get mapCountry => _countryOf(code);
 }
+
+/// 三字码 → world.json 国家名
+///
+/// world.json 用的是自然地理名（如 'United States of America'、
+/// 'South Korea'、'Russia'），这里按机房所属国家映射。
+const Map<String, String> _codeCountryMap = {
+  // 中国及港澳台
+  'PEK': 'China', 'PKX': 'China', 'PVG': 'China', 'SHA': 'China',
+  'CAN': 'China', 'SZX': 'China', 'CTU': 'China', 'TFU': 'China',
+  'CKG': 'China', 'XIY': 'China', 'HGH': 'China', 'NKG': 'China',
+  'WUH': 'China', 'CSX': 'China', 'CSX2': 'China', 'TSN': 'China',
+  'TAO': 'China', 'DLC': 'China', 'SHE': 'China', 'HRB': 'China',
+  'XMN': 'China', 'FOC': 'China', 'KMG': 'China', 'URC': 'China',
+  'LHW': 'China', 'HET': 'China', 'TYN': 'China', 'CGO': 'China',
+  'TNA': 'China', 'HFE': 'China', 'NNG': 'China', 'HAK': 'China',
+  'SYX': 'China', 'LXA': 'China', 'KWE': 'China', 'SJW': 'China',
+  'YNT': 'China', 'WNZ': 'China', 'NGB': 'China', 'SWA': 'China',
+  'ZUH': 'China', 'SHA2': 'China',
+  'HKG': 'China', 'MFM': 'China',
+  'TPE': 'Taiwan', 'KHH': 'Taiwan',
+  // 东亚
+  'NRT': 'Japan', 'HND': 'Japan', 'KIX': 'Japan', 'ITM': 'Japan',
+  'FUK': 'Japan', 'CTS': 'Japan', 'NGO': 'Japan', 'OKA': 'Japan',
+  'ICN': 'South Korea', 'GMP': 'South Korea', 'PUS': 'South Korea',
+  // 东南亚
+  'SIN': 'Singapore', 'KUL': 'Malaysia', 'BKK': 'Thailand',
+  'DMK': 'Thailand', 'CGK': 'Indonesia', 'DPS': 'Indonesia',
+  'MNL': 'Philippines', 'CEB': 'Philippines', 'SGN': 'Vietnam',
+  'HAN': 'Vietnam', 'PNH': 'Cambodia', 'RGN': 'Myanmar',
+  // 南亚
+  'DEL': 'India', 'BOM': 'India', 'MAA': 'India', 'BLR': 'India',
+  'CCU': 'India', 'CMB': 'Sri Lanka', 'KHI': 'Pakistan',
+  'DAC': 'Bangladesh', 'KTM': 'Nepal',
+  // 中东
+  'DXB': 'United Arab Emirates', 'AUH': 'United Arab Emirates',
+  'DOH': 'Qatar', 'RUH': 'Saudi Arabia', 'JED': 'Saudi Arabia',
+  'KWI': 'Kuwait', 'BAH': 'Bahrain', 'MCT': 'Oman', 'TLV': 'Israel',
+  'AMM': 'Jordan', 'BEY': 'Lebanon', 'BGW': 'Iraq', 'IKA': 'Iran',
+  'IST': 'Turkey',
+  // 欧洲
+  'LHR': 'United Kingdom', 'LGW': 'United Kingdom', 'STN': 'United Kingdom',
+  'MAN': 'United Kingdom', 'DUB': 'Ireland', 'CDG': 'France', 'ORY': 'France',
+  'AMS': 'Netherlands', 'BRU': 'Belgium', 'FRA': 'Germany', 'MUC': 'Germany',
+  'BER': 'Germany', 'DUS': 'Germany', 'HAM': 'Germany', 'VIE': 'Austria',
+  'ZRH': 'Switzerland', 'GVA': 'Switzerland', 'MXP': 'Italy', 'LIN': 'Italy',
+  'FCO': 'Italy', 'MAD': 'Spain', 'BCN': 'Spain', 'LIS': 'Portugal',
+  'OPO': 'Portugal', 'ATH': 'Greece', 'WAW': 'Poland', 'PRG': 'Czechia',
+  'BUD': 'Hungary', 'OTP': 'Romania', 'SOF': 'Bulgaria', 'BEG': 'Serbia',
+  'ZAG': 'Croatia', 'CPH': 'Denmark', 'ARN': 'Sweden', 'OSL': 'Norway',
+  'HEL': 'Finland', 'KEF': 'Iceland', 'LED': 'Russia', 'SVO': 'Russia',
+  'DME': 'Russia', 'UUS': 'Russia', 'KBP': 'Ukraine',
+  // 北美
+  'LAX': 'United States of America', 'SFO': 'United States of America',
+  'SJC': 'United States of America', 'OAK': 'United States of America',
+  'SEA': 'United States of America', 'PDX': 'United States of America',
+  'SAN': 'United States of America', 'LAS': 'United States of America',
+  'PHX': 'United States of America', 'DEN': 'United States of America',
+  'DFW': 'United States of America', 'IAH': 'United States of America',
+  'ORD': 'United States of America', 'MSP': 'United States of America',
+  'DTW': 'United States of America', 'ATL': 'United States of America',
+  'MIA': 'United States of America', 'MCO': 'United States of America',
+  'IAD': 'United States of America', 'DCA': 'United States of America',
+  'BWI': 'United States of America', 'PHL': 'United States of America',
+  'EWR': 'United States of America', 'JFK': 'United States of America',
+  'LGA': 'United States of America', 'BOS': 'United States of America',
+  'HNL': 'United States of America', 'GUM': 'United States of America',
+  'YYZ': 'Canada', 'YVR': 'Canada', 'YUL': 'Canada', 'YYC': 'Canada',
+  'MEX': 'Mexico', 'CUN': 'Mexico', 'GDL': 'Mexico',
+  // 南美
+  'GRU': 'Brazil', 'GIG': 'Brazil', 'EZE': 'Argentina', 'SCL': 'Chile',
+  'LIM': 'Peru', 'BOG': 'Colombia', 'UIO': 'Ecuador', 'CCS': 'Venezuela',
+  'MVD': 'Uruguay', 'ASU': 'Paraguay', 'VVI': 'Bolivia',
+  // 大洋洲
+  'SYD': 'Australia', 'MEL': 'Australia', 'BNE': 'Australia',
+  'PER': 'Australia', 'ADL': 'Australia', 'AKL': 'New Zealand',
+  'CHC': 'New Zealand', 'WLG': 'New Zealand', 'NAN': 'Fiji',
+  // 非洲
+  'JNB': 'South Africa', 'CPT': 'South Africa', 'DUR': 'South Africa',
+  'CAI': 'Egypt', 'NBO': 'Kenya', 'LOS': 'Nigeria', 'ACC': 'Ghana',
+  'CMN': 'Morocco', 'ALG': 'Algeria', 'TUN': 'Tunisia', 'ADD': 'Ethiopia',
+  'DAR': 'Tanzania', 'MRU': 'Mauritius', 'TNR': 'Madagascar',
+  // 中亚 / 高加索
+  'NQZ': 'Kazakhstan', 'ALA': 'Kazakhstan', 'TAS': 'Uzbekistan',
+  'GYD': 'Azerbaijan', 'TBS': 'Georgia', 'EVN': 'Armenia',
+};
+
+/// 查询机房所属国家名（world.json 用名）；未知返回空串
+String _countryOf(String code) => _codeCountryMap[code.toUpperCase()] ?? '';
 
 /// 常用 Cloudflare 机房（按 IATA 三字码）
 ///

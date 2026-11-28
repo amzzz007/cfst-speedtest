@@ -114,7 +114,10 @@ class _HomePageState extends State<HomePage> with TickerProviderStateMixin {
             p.phase == RunPhase.done || p.phase == RunPhase.stopped || p.phase == RunPhase.error;
         _maybeAutoCollapse(p.phase);
 
-        final expandedHeight = 420.0;
+        // 地图区高度按屏宽自适应：墨卡托世界图是正方形，
+        // 容器高度取屏宽的 0.8 倍左右，既不裁切也不留大片空白。
+        final screenW = MediaQuery.sizeOf(context).width;
+        final expandedHeight = (screenW * 0.86).clamp(300.0, 460.0);
         final collapsedHeight = 64.0;
         final mapHeight = _mapCollapsed ? collapsedHeight : expandedHeight;
 
