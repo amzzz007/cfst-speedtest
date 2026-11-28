@@ -11,6 +11,7 @@ import 'models.dart';
 import 'net_diag.dart';
 import '../widgets/world_map.dart';
 import 'params.dart';
+import 'repo_link.dart';
 
 /// 全局应用状态（单例 + ChangeNotifier）
 class AppState extends ChangeNotifier {
@@ -55,6 +56,9 @@ class AppState extends ChangeNotifier {
     customIpText = _prefs.getString('cfst_ip_text') ?? '';
     useCustomIp = customIpText.trim().isNotEmpty;
     downloadTotal = (params['dn'] as int?) ?? 10;
+
+    // 首次启动 → 准备展示 Star 引导
+    starPromptPending = (_prefs.getString(RepoLink.prefKey) ?? '') != '1';
 
     _bindEngine();
 
@@ -305,6 +309,15 @@ class AppState extends ChangeNotifier {
 
   /// 测速是否已开始过（用于切换地图为「全球总览」）
   bool testStarted = false;
+
+  /// 是否需要在首屏引导用户去点 Star（仅首次启动为 true）
+  bool starPromptPending = false;
+
+  /// 标记 Star 弹窗已展示，之后不再弹
+  Future<void> markStarPromptShown() async {
+    starPromptPending = false;
+    await _prefs.setString(RepoLink.prefKey, '1');
+  }
 
   /// 按机场三字码聚合的命中统计，用于地图打点
   List<RegionHit> get regionHits {

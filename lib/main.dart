@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'core/app_state.dart';
 import 'core/theme.dart';
 import 'features/root_shell.dart';
+import 'widgets/star_prompt.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -32,7 +33,18 @@ class _CfstAppState extends State<CfstApp> {
   void initState() {
     super.initState();
     _state.init().then((_) {
-      if (mounted) setState(() => _ready = true);
+      if (!mounted) return;
+      setState(() => _ready = true);
+      // 首次启动：等首屏渲染完成后再弹 Star 引导，避免盖住启动动画
+      if (_state.starPromptPending) {
+        WidgetsBinding.instance.addPostFrameCallback((_) async {
+          await Future<void>.delayed(const Duration(milliseconds: 600));
+          if (!mounted) return;
+          await _state.markStarPromptShown();
+          if (!mounted) return;
+          StarPrompt.show(context);
+        });
+      }
     });
   }
 

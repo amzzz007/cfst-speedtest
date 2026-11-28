@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 -2 31 29" width="512" height="512">
+  <defs>
+    <linearGradient id="ring" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFC078"/>
+      <stop offset="1" stop-color="#F09345"/>
+    </linearGradient>
+    <linearGradient id="disk" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#FFF1DF"/>
+    </linearGradient>
+    <linearGradient id="bolt" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#F2913F"/>
+      <stop offset="1" stop-color="#D9600F"/>
+    </linearGradient>
+    <filter id="shadow" x="-35%" y="-35%" width="170%" height="170%">
+      <feDropShadow dx="0" dy="0.8" stdDeviation="0.75" flood-color="#B26A28" flood-opacity="0.30"/>
+    </filter>
+    <!-- 把经纬线裁剪在内盘之内 -->
+    <clipPath id="diskClip">
+      <circle cx="15.5" cy="12.5" r="8.6"/>
+    </clipPath>
+  </defs>
+
+  <!-- 主体：橙环 + 白色内盘 -->
+  <g filter="url(#shadow)">
+    <circle cx="15.5" cy="12.5" r="11.5" fill="url(#ring)"/>
+  </g>
+  <circle cx="15.5" cy="12.5" r="8.6" fill="url(#disk)"/>
+
+  <!-- 经纬网（裁剪在内盘内），浅橙细线 -->
+  <g clip-path="url(#diskClip)" fill="none" stroke="#F0A05A"
+     stroke-opacity="0.5" stroke-width="0.85" stroke-linecap="round">
+    <path d="M5 12.5 H26"/>
+    <path d="M6.4 8.3 Q15.5 5.6 24.6 8.3"/>
+    <path d="M6.4 16.7 Q15.5 19.4 24.6 16.7"/>
+    <path d="M15.5 2.5 V22.5"/>
+    <path d="M11.0 3.9 Q7.2 12.5 11.0 21.1"/>
+    <path d="M20.0 3.9 Q23.8 12.5 20.0 21.1"/>
+  </g>
+
+  <!-- 中央闪电 -->
+  <path d="M17.55 4.9 L11.35 13.25 H14.72 L13.45 20.1 L19.65 11.75 H16.28 Z"
+        fill="url(#bolt)" stroke="#C9590C" stroke-opacity="0.35"
+        stroke-width="0.5" stroke-linejoin="round"/>
+</svg>
