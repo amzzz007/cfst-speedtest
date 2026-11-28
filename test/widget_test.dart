@@ -189,14 +189,40 @@ void main() {
     expect(d70, greaterThan(d40));
   });
 
-  test('世界图完整适配竖屏容器', () {
-    // 竖屏：高度远大于宽度，世界边长必须取较窄边，否则左右被裁
-    const narrow = Size(320, 600);
-    final ww = WorldMapPainter.worldWidthFor(narrow);
-    expect(ww, lessThanOrEqualTo(narrow.width + 1e-9));
-    // 常用竖屏
-    const phone = Size(400, 340);
-    expect(WorldMapPainter.worldWidthFor(phone), lessThanOrEqualTo(phone.width));
+  test('世界图自适应容器（可视范围完整可见且尽量铺满）', () {
+    for (final size in [
+      const Size(320, 300),
+      const Size(360, 340),
+      const Size(400, 380),
+      const Size(480, 456),
+    ]) {
+      final ww = WorldMapPainter.worldWidthFor(size);
+      // 可视纬度的归一化高度
+      final viewH = MercatorProjection.latToY(MercatorProjection.viewMinLat) -
+          MercatorProjection.latToY(MercatorProjection.viewMaxLat);
+      // 可视范围在屏幕上占的高度不应超过容器高（完整可见）
+      expect(ww * viewH, lessThanOrEqualTo(size.height + 1e-6),
+          reason: '${size.width}x${size.height} 可视纬度被裁切');
+      // 且至少填满一个方向的 60%，避免大片空白
+      final fillH = (ww * viewH) / size.height;
+      final fillW = ww / size.width;
+      expect(fillH > 0.6 || fillW > 0.6, isTrue,
+          reason: '${size.width}x${size.height} 地图过小（横向填充 $fillW 纵向 $fillH）');
+    }
+    // 缩放按倍数放大
+    final base = WorldMapPainter.worldWidthFor(const Size(400, 380));
+    expect(WorldMapPainter.worldWidthFor(const Size(400, 380), zoom: 2),
+        closeTo(base * 2, 1e-9));
+  });
+
+  test('可视范围裁掉了极地夸张区域', () {
+    // 墨卡托下南极洲 -84~-63 占整图 24%，裁到 -72 后应显著缩小
+    // 注意 latToY 向南递增，取绝对值比较
+    final full = (MercatorProjection.latToY(-63) - MercatorProjection.latToY(-84)).abs();
+    final cropped = (MercatorProjection.latToY(-63) -
+            MercatorProjection.latToY(MercatorProjection.viewMinLat))
+        .abs();
+    expect(cropped, lessThan(full * 0.5), reason: '南极洲应被裁掉一半以上');
   });
 
   test('机场码映射到 world.json 国家名', () {

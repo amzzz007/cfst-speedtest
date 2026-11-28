@@ -15,6 +15,15 @@ class MercatorProjection {
   /// 纬度上限（Web 墨卡托截断在 ±85.0511°）
   static const double maxLat = 85.05112878;
 
+  /// 默认可视纬度范围。
+  ///
+  /// 墨卡托会把极地极度拉伸：南极洲 -84~-63 占整图高度的 24%，
+  /// 而热带 46° 跨度仅占 13%，视觉上「南极洲特别大」。
+  /// 这是投影本身的特性（不是 bug），但多数地图会裁掉极地以求美观。
+  /// 默认裁到 ±72°，既保留格陵兰/北欧/阿拉斯加，又不让南极洲占掉 1/4 屏。
+  static const double viewMinLat = -72.0;
+  static const double viewMaxLat = 78.0;
+
   /// 经度 → 归一化 x（0..1）
   static double lonToX(double lon) => (lon + 180.0) / 360.0;
 
@@ -95,10 +104,29 @@ class WorldMapPainter extends CustomPainter {
   /// 墨卡托下世界图是 1×1 正方形。要「完整看到全球」，边长必须
   /// **不超过容器较短的一边**——取较长边会让正方形超出容器、两侧被裁掉
   /// （竖屏手机上尤其明显：高度远大于宽度，取高度就会看不到左右半球）。
+  /// 世界正方形边长（像素）
+  ///
+  /// 采用「可视范围内铺满容器」策略：把 [MercatorProjection.viewMinLat, MercatorProjection.viewMaxLat] 这段
+  /// 纬度映射到容器高度，同时把经度 360° 映射到容器宽度，
+  /// 取两者所需缩放中较小值，保证可视区完整落在容器内、且尽量填满。
   static double worldWidthFor(Size size, {double zoom = 1.0}) {
-    final base = size.width < size.height ? size.width : size.height;
+    if (size.width <= 0 || size.height <= 0) return 1.0;
+    // 可视纬度在归一化坐标中的高度
+    final viewH = MercatorProjection.latToY(MercatorProjection.viewMinLat) -
+        MercatorProjection.latToY(MercatorProjection.viewMaxLat);
+    // 需要的世界边长：按高度铺满 → ww_h = h / viewH；按宽度铺满 → ww_w = w
+    final wwH = size.height / (viewH <= 0 ? 1.0 : viewH);
+    final wwW = size.width;
+    // 取较小者 = 完整可见（不会裁掉可视范围）
+    final base = wwH < wwW ? wwH : wwW;
     return base * zoom;
   }
+
+  /// 可视范围的中心（归一化 y），用于初始 center
+  static double get viewCenterY =>
+      (MercatorProjection.latToY(MercatorProjection.viewMaxLat) +
+          MercatorProjection.latToY(MercatorProjection.viewMinLat)) /
+      2.0;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -206,30 +234,28 @@ class WorldMapPainter extends CustomPainter {
     Paint fill,
     Paint stroke,
   ) {
-    for (final ring in c.rings) {
-      if (ring.length < 3) continue;
+    final cx = size.width / 2;
+    final cy = size.height / 2;
+    for (final flat in c.normRings) {
+      if (flat.length < 6) continue;
       final path = Path();
       var started = false;
       double? prevX;
-      for (final pt in ring) {
-        final p = MercatorProjection.project(
-          pt[0],
-          pt[1],
-          size: size,
-          center: center,
-          worldWidth: worldWidth,
-        );
+      for (var i = 0; i + 1 < flat.length; i += 2) {
+        // 归一化坐标 → 屏幕坐标（纯线性，无三角函数）
+        final px = (flat[i] - center.dx) * worldWidth + cx;
+        final py = (flat[i + 1] - center.dy) * worldWidth + cy;
         // 跨 180° 经线时断开，避免横穿整幅地图的连线
-        if (prevX != null && (p.dx - prevX).abs() > worldWidth * 0.5) {
+        if (prevX != null && (px - prevX).abs() > worldWidth * 0.5) {
           started = false;
         }
         if (!started) {
-          path.moveTo(p.dx, p.dy);
+          path.moveTo(px, py);
           started = true;
         } else {
-          path.lineTo(p.dx, p.dy);
+          path.lineTo(px, py);
         }
-        prevX = p.dx;
+        prevX = px;
       }
       path.close();
       canvas.drawPath(path, fill);
@@ -254,12 +280,30 @@ class WorldMapPainter extends CustomPainter {
   }
 }
 
-/// 国家轮廓（扁平化后的经纬度环）
+/// 国家轮廓
+///
+/// 为避免每帧对 2 万个点重复计算 log/tan（墨卡托投影的主要开销），
+/// 构造时就把经纬度预转成归一化坐标（0..1），绘制时只需线性变换。
 class MapCountry {
   final String name;
-  final List<List<List<double>>> rings; // 每个环是 [lon, lat] 列表
 
-  MapCountry(this.name, this.rings);
+  /// 每个环是 [lon, lat] 列表（原始数据，保留以备查询）
+  final List<List<List<double>>> rings;
+
+  /// 与 rings 一一对应的归一化坐标 [x, y, x, y, ...]（扁平存储）
+  final List<List<double>> normRings;
+
+  MapCountry(this.name, this.rings)
+      : normRings = rings.map(_toNorm).toList(growable: false);
+
+  static List<double> _toNorm(List<List<double>> ring) {
+    final out = <double>[];
+    for (final pt in ring) {
+      out.add(MercatorProjection.lonToX(pt[0]));
+      out.add(MercatorProjection.latToY(pt[1]));
+    }
+    return out;
+  }
 }
 
 /// 某个地区（机场/城市）命中统计
@@ -354,7 +398,7 @@ class _WorldMapViewState extends State<WorldMapView>
   List<MapCountry>? _countries;
 
   /// 视口中心（归一化 0..1）
-  Offset _center = const Offset(0.5, 0.5);
+  Offset _center = Offset(0.5, WorldMapPainter.viewCenterY);
 
   /// 缩放倍数（1 = 全球铺满）
   double _zoom = 1.0;
@@ -411,7 +455,9 @@ class _WorldMapViewState extends State<WorldMapView>
     if (widget.globalView && !old.globalView) {
       _focusLocked = true;
       // 用户手动缩放过就不再强制拉回全球
-      if (!_userInteracted) _animateTo(const Offset(0.5, 0.42), 1.0);
+      if (!_userInteracted) {
+        _animateTo(Offset(0.5, WorldMapPainter.viewCenterY), 1.0);
+      }
       return;
     }
 
